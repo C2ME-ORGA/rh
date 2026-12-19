@@ -2,8 +2,8 @@
 
 namespace App\Providers;
 
-use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -19,7 +19,7 @@ class AppServiceProvider extends ServiceProvider
         }
 
         foreach (File::directories($domainsPath) as $domainPath) {
-            $providersPath = $domainPath . DIRECTORY_SEPARATOR . 'Providers';
+            $providersPath = $domainPath.DIRECTORY_SEPARATOR.'Providers';
 
             if (! File::isDirectory($providersPath)) {
                 continue;

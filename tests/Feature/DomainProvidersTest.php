@@ -2,6 +2,16 @@
 
 namespace Tests\Feature;
 
+use App\Domains\Contracts\Providers\ContractsServiceProvider;
+use App\Domains\Documents\Providers\DocumentsServiceProvider;
+use App\Domains\Employees\Providers\EmployeesServiceProvider;
+use App\Domains\Leave\Providers\LeaveServiceProvider;
+use App\Domains\PayrollPreparation\Providers\PayrollPreparationServiceProvider;
+use App\Domains\Planning\Providers\PlanningServiceProvider;
+use App\Domains\Sites\Providers\SitesServiceProvider;
+use App\Domains\SocialRules\Providers\SocialRulesServiceProvider;
+use App\Domains\TimeTracking\Providers\TimeTrackingServiceProvider;
+use App\Domains\Travel\Providers\TravelServiceProvider;
 use Illuminate\Support\ServiceProvider;
 use Tests\TestCase;
 
@@ -13,16 +23,16 @@ class DomainProvidersTest extends TestCase
     private function domainProviders(): array
     {
         return [
-            \App\Domains\Employees\Providers\EmployeesServiceProvider::class,
-            \App\Domains\Contracts\Providers\ContractsServiceProvider::class,
-            \App\Domains\SocialRules\Providers\SocialRulesServiceProvider::class,
-            \App\Domains\Planning\Providers\PlanningServiceProvider::class,
-            \App\Domains\Sites\Providers\SitesServiceProvider::class,
-            \App\Domains\TimeTracking\Providers\TimeTrackingServiceProvider::class,
-            \App\Domains\Leave\Providers\LeaveServiceProvider::class,
-            \App\Domains\Travel\Providers\TravelServiceProvider::class,
-            \App\Domains\PayrollPreparation\Providers\PayrollPreparationServiceProvider::class,
-            \App\Domains\Documents\Providers\DocumentsServiceProvider::class,
+            EmployeesServiceProvider::class,
+            ContractsServiceProvider::class,
+            SocialRulesServiceProvider::class,
+            PlanningServiceProvider::class,
+            SitesServiceProvider::class,
+            TimeTrackingServiceProvider::class,
+            LeaveServiceProvider::class,
+            TravelServiceProvider::class,
+            PayrollPreparationServiceProvider::class,
+            DocumentsServiceProvider::class,
         ];
     }
 
