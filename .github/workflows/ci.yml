@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Qualité et tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Clé factice réservée à la CI (aucun secret réel).
+      APP_KEY: "base64:cmgtYzJtZS1jaS10ZXN0aW5nLW9ubHkta2V5LTAwMDA="
+
+    steps:
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer PHP 8.4 et les extensions requises
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: mbstring, xml, curl, zip, intl, bcmath, pdo_sqlite, sqlite3
+          coverage: none
+
+      - name: Vérifier les versions PHP et Composer
+        run: |
+          php --version
+          php -m
+          composer --version
+
+      - name: Installer les dépendances Composer
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Valider Composer
+        run: composer validate --no-check-publish
+
+      - name: Installer Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Installer les dépendances npm
+        run: npm ci
+
+      - name: Compiler les ressources frontend
+        run: npm run build
+
+      - name: Vérifier le formatage avec Pint
+        run: vendor/bin/pint --test
+
+      - name: Exécuter les tests PHPUnit
+        run: php artisan test --do-not-cache-result
