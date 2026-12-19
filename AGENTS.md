@@ -18,6 +18,8 @@ Ce document s'adresse aux agents de développement et aux développeurs qui inte
 - **Laravel Herd est l'environnement local officiel** (`https://rh.test`). Ne pas lancer `php artisan serve` sous Herd.
 - En local, MySQL 8.4 et Redis sont fournis par les conteneurs existants, hors dépôt. Ne pas créer, modifier ou arrêter de conteneur Docker sans autorisation.
 - **SQLite est réservé aux tests automatisés** (base `:memory:` isolée). MariaDB est la cible de production.
+- Mailpit n'est pas configuré ; `.env.example` conserve `MAIL_MAILER=log`.
+- `composer setup` a été validé sur clone GitHub neuf sous Laravel Herd (PHP 8.5.13, Composer 2.11.4, Node 24.22.2) : 142 packages Composer, 87 packages npm, build Vite et initialisation Laravel réussis, 58 tests / 242 assertions et 80 fichiers validés par Pint. Cette validation ne couvre ni les migrations MySQL, ni le fonctionnement réel de Redis, ni le déploiement.
 - Ne jamais faire pointer la suite de tests ou une commande de test vers MySQL ou Redis locaux.
 - Ne pas exécuter de migration sur la base locale sans autorisation explicite du ticket. **Ne jamais exécuter `migrate:fresh`, `db:wipe` ou toute commande destructive** sur la base locale.
 - `composer setup` ne doit pas contenir de migration automatique et ne doit supposer aucune base SQLite préparée.
@@ -34,7 +36,11 @@ Distinguer systématiquement ce qui existe de ce qui est seulement prévu.
 | Découverte des migrations par domaine | **Opérationnel et testé** — aucun répertoire de migrations de domaine réel |
 | Découverte native des listeners | **Opérationnelle et testée** — aucun listener réel |
 | Tests d'architecture et de dépendances | **Opérationnels** — règles statiques et fixtures |
-| `composer setup` et `composer dev` | Scripts en place — **non validés par une exécution complète** |
+| `composer setup` | **Validé sur clone GitHub neuf sous Laravel Herd** (PHP 8.5.13, Composer 2.11.4, Node 24.22.2) — 142 packages Composer, 87 packages npm, build Vite, 58 tests / 242 assertions, Pint : 80 fichiers validés ; ne valide ni MySQL, ni Redis, ni le déploiement |
+| `composer dev` | Script en place — **non exécuté intégralement** |
+| Formatage Laravel Pint (`vendor/bin/pint --test`) | **Opérationnel** — passe sur l'ensemble du projet ; les deux fichiers précédemment signalés sont corrigés |
+| Workflow GitHub Actions `.github/workflows/ci.yml` | **Opérationnel et réussi** sur le commit `600a4b1fdd1618f44bb6ee06f5652ada74345449` — PHP 8.4, Node 24, Composer/npm, build Vite, Pint, PHPUnit sur SQLite en mémoire ; aucun déploiement, ni MySQL, ni Redis, ni MariaDB |
+| Analyse statique PHPStan / Larastan | **Non installée ni configurée** — relève du périmètre RC-15 / RC-35 |
 | Contrats `Contracts/*Query` et `Contracts/*Service`, DTO `Data/*Data`, événements `Events/*`, listeners `Listeners/*` | **Convention validée, aucune implémentation réelle** |
 | Composants Filament de domaine `Filament/{Resources,Pages,Widgets}` | **Convention outillée, aucun répertoire réel** |
 | Migrations par domaine `Database/Migrations` | **Convention outillée, aucun répertoire réel** |
@@ -132,9 +138,10 @@ Ne pas déplacer les providers hors de `Providers/` ni modifier le mécanisme de
 
 - Respecter le style Laravel et le formatage **Laravel Pint** (`vendor\bin\pint <fichiers>` ou `vendor/bin/pint`).
 - Après modification, vérifier au minimum les fichiers touchés avec `vendor\bin\pint --test <fichiers>`.
-- Le contrôle global `pint --test` présente deux écarts préexistants (`app/Providers/AppServiceProvider.php`, `tests/Feature/DomainProvidersTest.php`) : ne pas les corriger hors périmètre sans autorisation.
+- Le contrôle global `vendor\bin\pint --test` passe sur l'ensemble du projet (**80 fichiers validés** lors de l'installation sur clone neuf), y compris après correction des deux fichiers précédemment signalés (`app/Providers/AppServiceProvider.php`, `tests/Feature/DomainProvidersTest.php`).
 - Typage et conventions : suivre le style du code environnant, les conventions Laravel 13 / PHP `^8.3`, et ne pas introduire de nouvelle dépendance, d'outil ou de configuration sans ticket et validation.
-- Aucun analyseur statique (PHPStan/Larastan) ni workflow CI n'est configuré aujourd'hui ; ne pas les présenter comme disponibles.
+- Le workflow GitHub Actions `.github/workflows/ci.yml` est déclenché sur `push` vers `main` et `pull_request` vers `main` ; il exécute sous PHP 8.4 et Node 24 l'installation Composer et npm, la validation Composer, le build Vite, Pint et PHPUnit sur SQLite en mémoire. Il ne réalise aucun déploiement et ne valide ni MySQL, ni Redis, ni MariaDB. Il a réussi sur le commit `600a4b1fdd1618f44bb6ee06f5652ada74345449`.
+- **PHPStan et Larastan ne sont pas installés ni configurés** : ne pas les présenter comme disponibles ; leur mise en place relève du périmètre RC-15 / RC-35 et ne doit pas être anticipée.
 
 ## 10. Définition de terminé
 
@@ -143,7 +150,7 @@ Avant de terminer une intervention :
 1. Les critères du ticket sont couverts et rien n'a été ajouté hors périmètre.
 2. Les tests pertinents et la suite complète passent sur SQLite `:memory:` (ou l'absence d'exécution est clairement signalée).
 3. Les tests d'architecture restent verts et aucune dépendance interdite n'a été introduite.
-4. Pint passe sur les fichiers modifiés.
+4. Pint passe (`vendor\bin\pint --test` sur l'ensemble du projet et sur les fichiers modifiés).
 5. Aucun secret, fichier de lock, `.env`, code PHP, configuration ou fichier hors périmètre n'a été modifié sans autorisation.
 6. La documentation concernée est mise à jour uniquement si le ticket le prévoit.
 7. Le rapport final liste les fichiers modifiés, les commandes exécutées, les tests et les points restants.
