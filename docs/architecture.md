@@ -215,6 +215,25 @@ Précisions :
 
 **État actuel des données** : seules les tables issues des migrations centrales Laravel existent (`users`, `password_reset_tokens`, `sessions`, `cache`, `cache_locks`, `jobs`, `job_batches`, `failed_jobs`). `App\Models\User` est le modèle Laravel par défaut utilisé par l'authentification Filament ; ce n'est pas un modèle de domaine. Aucune table, migration ou modèle métier de domaine n'existe. Aucune migration n'a été exécutée sur MySQL pendant les missions d'architecture ou de documentation.
 
+**Environnements** : Laravel Herd est l'environnement local officiel. En développement, MySQL 8.4 et Redis sont fournis par les conteneurs existants hors dépôt ; les tests utilisent SQLite en mémoire et MariaDB est la cible de production. Mailpit n'est pas configuré et `.env.example` conserve `MAIL_MAILER=log`.
+
+### Disques de stockage
+
+La configuration `config/filesystems.php` définit trois disques :
+
+| Disque | Pilote et racine | Visibilité / URL | Usage prévu |
+|---|---|---|---|
+| `local` (défaut) | `local` — `storage/app/private` | Privé | Stockage privé par défaut ; prévu pour les futurs documents RH confidentiels |
+| `public` | `local` — `storage/app/public` | Publique — `APP_URL` + `/storage` | Réservé aux fichiers explicitement destinés à être accessibles publiquement |
+| `s3` | `s3` — variables `AWS_*` | — | Disponible techniquement, non activé ni configuré dans l'environnement de développement actuel |
+
+- `local` est le disque par défaut : `FILESYSTEM_DISK=local` dans `.env.example` et valeur par défaut de `config/filesystems.php`. Son répertoire physique est `storage/app/private`. Il constitue le stockage prévu pour les futurs documents RH confidentiels.
+- Le disque `public` a pour répertoire physique `storage/app/public` ; son URL est construite à partir de `APP_URL` suivi de `/storage`. Il est réservé aux fichiers explicitement destinés à être accessibles publiquement.
+- Le lien symbolique `public/storage` vers `storage/app/public` est déclaré dans `links` de `config/filesystems.php` et se crée avec `php artisan storage:link`.
+- Le disque `s3` est disponible techniquement dans la configuration (pilote S3 et variables `AWS_*`), mais son utilisation n'est pas activée ni configurée dans l'environnement de développement actuel : les identifiants et le bucket ne sont pas renseignés dans `.env.example`. Il est facultatif et non requis pour le démarrage local.
+
+**Configuration technique et conventions futures** : ces trois disques sont définis dans la configuration Laravel et les répertoires `storage/app/private` et `storage/app/public` existent. En revanche, **aucun système de gestion documentaire, aucun stockage de documents RH, aucun contrôle d'accès aux documents et aucun service `app/Shared/Storage` n'est implémenté**. L'affectation de `local` aux futurs documents RH confidentiels et de `public` aux ressources publiques relève des conventions d'usage futures et n'est pas encore appliquée par du code. Le disque `public` étant exposé via `/storage`, aucun document confidentiel ne doit y être placé.
+
 ## 9. Interfaces Filament et Livewire
 
 ### Filament
@@ -255,7 +274,30 @@ Règle impérative : `Shared` ne doit référencer aucun domaine (`App\Domains\*
 - `phpunit.xml` définit deux suites : `Unit` (`tests/Unit`) et `Feature` (`tests/Feature`).
 - Variables forcées : `APP_ENV=testing`, `APP_MAINTENANCE_DRIVER=file`, `BCRYPT_ROUNDS=4`, `BROADCAST_CONNECTION=null`, `CACHE_STORE=array`, `DB_CONNECTION=sqlite`, `DB_DATABASE=:memory:`, `DB_URL` vide, `MAIL_MAILER=array`, `QUEUE_CONNECTION=sync`, `SESSION_DRIVER=array`.
 - `tests/TestCase.php` étend `Illuminate\Foundation\Testing\TestCase`.
-- Dernière exécution vérifiée avant la rédaction documentaire : **58 tests, 242 assertions, tous réussis**. Non relancée pendant la mission documentaire (qui ne modifie aucun code).
+- Tests vérifiés localement et lors de l'installation sur clone neuf : **58 tests, 242 assertions**, sans échec (SQLite `:memory:`).
+- **Laravel Pint** (`laravel/pint` 1.33.0, preset Laravel par défaut) passe sur l'ensemble du projet : `vendor/bin/pint --test` retourne le code 0 (**80 fichiers validés** lors de l'installation sur clone neuf) ; les deux fichiers précédemment signalés (`app/Providers/AppServiceProvider.php`, `tests/Feature/DomainProvidersTest.php`) sont corrigés.
+
+### Intégration continue (GitHub Actions)
+
+- **Workflow** : `.github/workflows/ci.yml` (nom `CI`), job unique `quality` sur `ubuntu-latest`, permissions `contents: read`.
+- **Déclencheurs** : `push` sur `main` et `pull_request` ciblant `main` (aucun déclenchement planifié ou manuel).
+- **Étapes exécutées** :
+  1. checkout du dépôt ;
+  2. installation de **PHP 8.4** avec les extensions `mbstring`, `xml`, `curl`, `zip`, `intl`, `bcmath`, `pdo_sqlite` et `sqlite3` ;
+  3. vérification des versions PHP et Composer ;
+  4. `composer install --no-interaction --prefer-dist --no-progress` depuis `composer.lock` ;
+  5. `composer validate --no-check-publish` ;
+  6. installation de **Node.js 24** avec cache npm ;
+  7. `npm ci` depuis `package-lock.json` ;
+  8. `npm run build` (compilation Vite) ;
+  9. `vendor/bin/pint --test` ;
+  10. `php artisan test --do-not-cache-result` sur SQLite `:memory:`.
+- **Variables et services** : le workflow ne fournit qu'une clé `APP_KEY` factice réservée à la CI (aucun secret réel) ; `phpunit.xml` force SQLite `:memory:`, cache `array`, queue `sync`, session `array` et mail `array`. Aucun service MySQL, Redis ou Docker n'est démarré.
+- **Résultat CI** : la CI GitHub Actions a été exécutée avec succès sur le commit `600a4b1fdd1618f44bb6ee06f5652ada74345449` (`600a4b1`, `ci: ajouter le workflow GitHub Actions`).
+
+### Validation de l'installation sur clone neuf
+
+Une installation complète via `composer setup` a été réalisée avec succès depuis un clone GitHub neuf, sous Laravel Herd, avec PHP 8.5.13, Composer 2.11.4 et Node 24.22.2 : 142 packages Composer, 87 packages npm, compilation Vite réussie, initialisation Laravel réussie, **58 tests réussis (242 assertions)** et **80 fichiers validés par Pint**. Cette validation ne couvre ni les migrations MySQL, ni le fonctionnement réel de Redis, ni le déploiement.
 
 ### Support d'architecture
 
@@ -295,15 +337,19 @@ Règle impérative : `Shared` ne doit référencer aucun domaine (`App\Domains\*
 - Les tests de conventions `Contracts` et `Data` ne s'appliquent qu'aux répertoires présents ; ils sont actuellement exercés uniquement par les fixtures.
 - L'immuabilité et `ShouldDispatchAfterCommit` sont vérifiés sur la fixture d'événement ; aucun mécanisme ne scanne encore les événements réels d'un domaine.
 - `SharedIsolationTest` vérifie les références de `app/Shared` vers `App\Domains` ; il n'existe aucun code de production dans `app/Shared`.
-- Les tests ne valident ni MySQL, ni Redis, ni le comportement HTTP réel de l'application.
-- Aucun outil d'analyse statique (PHPStan/Larastan) et aucun workflow CI ne sont configurés.
+- Les tests et la CI ne valident ni MySQL, ni Redis, ni MariaDB, ni le comportement HTTP réel d'une application déployée.
+- **PHPStan et Larastan ne sont pas installés ni configurés** : l'analyse statique avancée reste à réaliser ; sa mise en place relève du périmètre RC-15 / RC-35 et ne doit pas être anticipée. Laravel Pint est un outil de formatage et de style, **et non un outil d'analyse statique**.
+- **La CI ne teste ni MySQL, ni Redis, ni MariaDB** : elle s'exécute sur SQLite en mémoire. **La CI ne réalise aucun déploiement** (staging ou production).
+- Les limites des tests d'architecture et de leurs fixtures décrites ci-dessus restent inchangées.
 
 ## 12. Limites actuelles et éléments non encore implémentés
 
 - **Métier** : aucun domaine métier fonctionnel, aucune action, aucun service, aucun modèle, aucune policy, aucune table, aucune migration de domaine, aucun contrat, DTO, événement, listener, composant Filament de domaine ou composant Livewire applicatif.
 - **Services partagés** : `Authentication`, `Authorization`, `Audit`, `Storage`, `Notifications`, `Support` non implémentés ; `app/Shared` vide de code de production.
-- **Base de données** : seules les trois migrations centrales Laravel existent ; aucune migration n'a été exécutée sur MySQL pendant les missions d'architecture/documentation. La base et l'utilisateur `rh_c2me` dans le conteneur MySQL existant ne sont pas vérifiés par le dépôt.
-- **Exploitation** : `composer setup` n'a pas été validé intégralement sur un clone neuf ; `composer dev` n'a pas été exécuté ; Mailpit n'est pas configuré ni vérifié ; `public/storage` n'est pas lié.
-- **Qualité** : pas de PHPStan/Larastan, pas de CI ; deux écarts Pint préexistants (`app/Providers/AppServiceProvider.php`, `tests/Feature/DomainProvidersTest.php`) restent à traiter hors périmètre.
+- **Base de données** : seules les trois migrations centrales Laravel existent ; aucune migration n'a été exécutée sur MySQL pendant les missions d'architecture/documentation. La base et l'utilisateur `rh_c2me` dans le conteneur MySQL existant ne sont pas vérifiés par le dépôt ; aucun déploiement MariaDB n'a été démontré.
+- **Exploitation** : `composer setup` a été validé sur un clone GitHub neuf sous Laravel Herd (PHP 8.5.13, Composer 2.11.4, Node 24.22.2 : 142 packages Composer, 87 packages npm, build Vite, 58 tests / 242 assertions, 80 fichiers validés par Pint) ; cette validation ne couvre ni les migrations MySQL, ni le fonctionnement réel de Redis, ni le déploiement. `composer dev` n'a pas été exécuté intégralement ; Mailpit n'est pas configuré ni vérifié (`MAIL_MAILER=log` dans `.env.example`).
+- **Stockage** : la configuration des disques `local`, `public` et `s3` existe (voir section 8), mais le stockage privé n'est pas finalisé : aucun système de gestion documentaire, aucun stockage de documents RH et aucun contrôle d'accès aux documents ne sont implémentés ; `public/storage` n'est pas lié dans l'état local vérifié (création via `php artisan storage:link`).
+- **Déploiement** : aucun déploiement staging ou production n'a été démontré ; la CI n'effectue aucun déploiement.
+- **Qualité** : le formatage est validé sur l'ensemble du projet — Laravel Pint passe (`vendor/bin/pint --test` code 0, 80 fichiers validés lors de l'installation sur clone neuf), y compris sur les deux fichiers corrigés (`app/Providers/AppServiceProvider.php`, `tests/Feature/DomainProvidersTest.php`) — et la CI GitHub Actions est opérationnelle et réussie sur le commit `600a4b1fdd1618f44bb6ee06f5652ada74345449`. **PHPStan et Larastan ne sont pas installés ni configurés** : l'analyse statique avancée reste à réaliser et relève du périmètre RC-15 / RC-35.
 - **Interfaces** : panneau Filament `admin` configuré et testé, mais aucun écran métier ; aucune organisation Livewire personnalisée validée.
 - **Découvertes** : les mécanismes sont opérationnels et testés, mais aucun élément réel à découvrir (hormis les dix providers) n'existe encore ; leurs limites propres sont décrites en section 6.

@@ -8,7 +8,8 @@ Application de gestion des ressources humaines construite comme un **monolithe m
 - Dix domaines métier créés avec leurs répertoires de base (`Actions/`, `Services/`, `Models/`, `Policies/`) et leurs providers vides.
 - Découverte automatique des providers, composants Filament, migrations par domaine et listeners.
 - Contrôles d'architecture et de dépendances inter-domaines couverts par les tests.
-- Dernière exécution vérifiée de la suite : **58 tests réussis, 242 assertions** (SQLite en mémoire).
+- Installation validée depuis un clone GitHub neuf sous Laravel Herd (voir « Validation de l'installation ») ; **58 tests réussis, 242 assertions** (SQLite en mémoire) et contrôle Pint global réussi.
+- Workflow GitHub Actions `.github/workflows/ci.yml` opérationnel et réussi sur le commit `600a4b1fdd1618f44bb6ee06f5652ada74345449`.
 
 Les conventions d'architecture et les règles de développement sont détaillées dans :
 
@@ -58,7 +59,7 @@ Extensions PHP constatées sur le poste de référence : `pdo_mysql`, `pdo_sqlit
 - Un conteneur **Redis** existant accessible sur `127.0.0.1:6379`.
 - Mailpit figure dans l'environnement local, mais **aucune configuration Mailpit n'est validée dans le dépôt** : `.env.example` conserve `MAIL_MAILER=log`.
 
-> **Validation de l'installation** : `composer setup` **n'a pas encore été exécuté ni validé intégralement sur un clone neuf**. Les étapes ci-dessous décrivent la procédure prévue et les commandes disponibles ; elles ne constituent pas un procès-verbal de test d'installation.
+> **Validation de l'installation** : une installation complète a été réalisée avec succès depuis un clone GitHub neuf, sous Laravel Herd, avec **PHP 8.5.13**, **Composer 2.11.4** et **Node 24.22.2** : **142 packages Composer**, **87 packages npm**, compilation Vite réussie, initialisation Laravel réussie, **58 tests réussis (242 assertions)** et **Pint : 80 fichiers validés**. Cette validation ne couvre ni les migrations MySQL, ni le fonctionnement réel de Redis, ni un déploiement.
 
 ## Installation sous Laravel Herd
 
@@ -105,7 +106,7 @@ Autres blocs conservés dans `.env.example` : journalisation (`LOG_*`), options 
 
 Points d'attention :
 
-- La base `rh_c2me` et l'utilisateur `rh_c2me` avec le mot de passe choisi doivent exister dans le conteneur MySQL existant. Leur existence n'a pas été vérifiée lors des missions précédentes et n'est pas créée par les scripts du dépôt.
+- La base `rh_c2me` et l'utilisateur `rh_c2me` avec le mot de passe choisi doivent exister dans le conteneur MySQL existant. Leur existence n'est pas vérifiée par l'installation sur clone neuf et n'est pas créée par les scripts du dépôt.
 - Le `.env` local peut contenir des valeurs d'identifiants différentes de `.env.example` (par exemple un autre utilisateur MySQL). Les valeurs réelles restent locales et ne doivent pas être documentées.
 - `APP_TIMEZONE` est effective depuis la modification de `config/app.php` (`env('APP_TIMEZONE', 'Europe/Paris')`).
 
@@ -123,7 +124,7 @@ Le script `setup` de `composer.json` enchaîne :
 
 Il **n'exécute aucune migration**, ne démarre aucun serveur et ne suppose pas de base SQLite. Il ne crée ni base ni utilisateur MySQL.
 
-> Rappel : ce script n'a pas encore été validé de bout en bout sur un clone neuf. Il doit être testé dans un environnement isolé disposant de MySQL et Redis avant d'être présenté comme une installation reproductible validée.
+> **Validation** : ce script a été exécuté avec succès sur un clone GitHub neuf sous Laravel Herd (PHP 8.5.13, Composer 2.11.4, Node 24.22.2) : 142 packages Composer, 87 packages npm, build Vite réussi, 58 tests / 242 assertions et 80 fichiers validés par Pint. Cette validation ne couvre ni les migrations MySQL, ni le fonctionnement réel de Redis, ni le déploiement.
 
 ### Option manuelle équivalente
 
@@ -170,7 +171,7 @@ Le script `composer dev` lance en parallèle, via `concurrently`, sans serveur H
 composer dev
 ```
 
-Le script `composer dev` n'a pas été exécuté lors des missions précédentes. Les équivalents manuels, dans des terminaux séparés, sont :
+Le script `composer dev` n'a pas été exécuté intégralement à ce jour. Les équivalents manuels, dans des terminaux séparés, sont :
 
 ```powershell
 php artisan queue:listen --tries=1 --timeout=0
@@ -192,7 +193,7 @@ composer test
 - `phpunit.xml` force pour la suite : `APP_ENV=testing`, `DB_CONNECTION=sqlite`, `DB_DATABASE=:memory:`, `DB_URL` vide, `CACHE_STORE=array`, `QUEUE_CONNECTION=sync`, `SESSION_DRIVER=array`, `MAIL_MAILER=array`, `BROADCAST_CONNECTION=null`.
 - Ne jamais faire pointer les tests vers MySQL ou Redis locaux.
 - Les tests couvrent notamment les providers de domaine, les découvertes Filament et migrations, la découverte des listeners, les événements après commit, les DTO, les contrats et les dépendances inter-domaines.
-- Dernière exécution vérifiée avant la présente rédaction documentaire : **58 tests réussis, 242 assertions**. La suite n'a pas été relancée pour la rédaction documentaire, qui ne modifie aucun code.
+- Résultats vérifiés lors de l'installation sur clone neuf et dans la CI : **58 tests réussis, 242 assertions** (SQLite en mémoire).
 
 Formatage avec Laravel Pint :
 
@@ -201,15 +202,19 @@ vendor\bin\pint
 vendor\bin\pint --test
 ```
 
-Lors du dernier contrôle global, `pint --test` signalait deux fichiers préexistants hors périmètre (`app/Providers/AppServiceProvider.php` et `tests/Feature/DomainProvidersTest.php`). Pour cibler des fichiers modifiés : `vendor\bin\pint <fichiers>`.
+Le contrôle global `vendor\bin\pint --test` passe désormais sur l'ensemble du projet (**80 fichiers validés** lors de l'installation sur clone neuf). Les deux fichiers précédemment signalés (`app/Providers/AppServiceProvider.php` et `tests/Feature/DomainProvidersTest.php`) ont été corrigés. Pour cibler des fichiers modifiés : `vendor\bin\pint <fichiers>`.
 
-Aucun outil d'analyse statique (PHPStan/Larastan) et aucun workflow CI (`.github/`) ne sont présents dans le dépôt. Les deux fichiers ci-dessus restent à traiter dans un ticket dédié ou avec une validation explicite.
+### Intégration continue (GitHub Actions)
+
+Le workflow `.github/workflows/ci.yml` est déclenché sur `push` vers `main` et sur `pull_request` vers `main`. Sous PHP 8.4 et Node 24, il exécute : installation Composer, validation Composer, installation npm (`npm ci`), build Vite (`npm run build`), Laravel Pint (`vendor/bin/pint --test`) et tests PHPUnit sur SQLite en mémoire (`php artisan test --do-not-cache-result`). La CI a été exécutée avec succès sur le commit `600a4b1fdd1618f44bb6ee06f5652ada74345449`. Elle ne réalise aucun déploiement et ne valide ni MySQL, ni Redis, ni MariaDB.
+
+PHPStan et Larastan ne sont pas installés ni configurés ; leur mise en place relève du périmètre RC-15 / RC-35 et n'est pas anticipée dans cette mission.
 
 ## Stockage
 
-- Disque par défaut : `local`, racine `storage/app/private` (stockage privé).
-- Disque `public` : racine `storage/app/public`, URL basée sur `APP_URL` + `/storage`.
-- Le lien symbolique `public/storage` n'est pas créé dans l'état actuel du dépôt. Pour exposer le disque public sur un environnement donné, exécuter explicitement `php artisan storage:link` ; cette commande n'a pas été exécutée lors des missions précédentes.
+- **Stockage privé local par défaut** : le disque `local` pointe vers `storage/app/private` (`FILESYSTEM_DISK=local`). Il est prévu pour les futurs documents RH confidentiels ; aucun système de gestion documentaire ni contrôle d'accès aux documents n'est encore implémenté.
+- **Stockage public** : le disque `public` pointe vers `storage/app/public` (URL basée sur `APP_URL` + `/storage`) et est réservé aux fichiers explicitement destinés à être accessibles publiquement. Le lien symbolique `public/storage` vers `storage/app/public` est déclaré dans `config/filesystems.php` et se crée avec `php artisan storage:link`. Dans l'état local vérifié, ce lien n'est pas encore présent.
+- **S3 facultatif** : le disque `s3` est disponible techniquement via les variables `AWS_*`, mais il n'est pas activé ni configuré dans l'environnement de développement actuel et n'est pas requis pour le démarrage local.
 
 ## Production MariaDB (principes)
 
@@ -243,8 +248,8 @@ Aucun déploiement de production n'a été réalisé ou validé. Le socle prévo
 - Aucune fonctionnalité métier n'est implémentée ; les dix domaines sont des squelettes.
 - Aucun contrat, DTO, événement, listener, composant Filament par domaine ou migration de domaine réel n'existe encore ; les conventions sont couvertes via fixtures de test.
 - Les services partagés (`Authentication`, `Authorization`, `Audit`, `Storage`, `Notifications`, `Support`) ne sont pas développés ; `app/Shared` ne contient qu'un répertoire `Tests` vide.
-- `composer setup` et `composer dev` n'ont pas été validés en exécution complète ; l'installation sur clone neuf reste à tester dans un environnement isolé.
-- Mailpit et le lien `public/storage` ne sont pas configurés/vérifiés.
-- Absence de PHPStan/Larastan et de CI ; écarts Pint préexistants non corrigés.
+- `composer setup` a été validé sur clone neuf sous Herd ; `composer dev` n'a pas été exécuté intégralement. Les migrations MySQL, le fonctionnement réel de Redis et le déploiement n'ont pas été validés par cette installation.
+- Mailpit n'est pas configuré ni vérifié (`MAIL_MAILER=log` dans `.env.example`) ; le lien `public/storage` n'est pas présent dans l'état local vérifié.
+- PHPStan et Larastan ne sont pas installés ni configurés (périmètre RC-15 / RC-35) ; l'analyse statique avancée reste à réaliser.
 
 Pour le détail des mécanismes et des limites, voir [`docs/architecture.md`](docs/architecture.md).
