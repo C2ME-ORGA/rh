@@ -58,5 +58,8 @@ jobs:
       - name: Vérifier le formatage avec Pint
         run: vendor/bin/pint --test
 
-      - name: Exécuter les tests PHPUnit
-        run: php artisan test --do-not-cache-result
+      - name: Analyser le code avec PHPStan / Larastan
+        run: composer analyse
+
+      - name: Exécuter les tests avec Pest
+        run: composer test
