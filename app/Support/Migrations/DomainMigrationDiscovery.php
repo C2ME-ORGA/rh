@@ -51,6 +51,6 @@ class DomainMigrationDiscovery
      */
     protected function domainDirectories(string $domainsPath): array
     {
-        return File::directories($domainsPath);
+        return array_values(File::directories($domainsPath));
     }
 }
