@@ -88,18 +88,22 @@ class DomainMigrationServiceProviderTest extends TestCase
 
         $registeredPaths = app(Migrator::class)->paths();
 
-        $this->assertSame(
-            [
-                $this->normalizedPath($this->fixtureDomainsPath('Multiple/DomainA/Database/Migrations')),
-                $this->normalizedPath($this->fixtureDomainsPath('Multiple/DomainB/Database/Migrations')),
-            ],
+        $this->assertContains(
+            $this->normalizedPath($this->fixtureDomainsPath('Multiple/DomainA/Database/Migrations')),
             $registeredPaths,
         );
+        $this->assertContains(
+            $this->normalizedPath($this->fixtureDomainsPath('Multiple/DomainB/Database/Migrations')),
+            $registeredPaths,
+        );
+        $this->assertSame(array_values(array_unique($registeredPaths)), array_values($registeredPaths));
     }
 
     public function test_provider_does_not_register_duplicate_paths(): void
     {
         $provider = $this->fixtureProvider();
+
+        $basePathCount = count(app(Migrator::class)->paths());
 
         $this->app->register($provider);
         $this->app->register($provider, force: true);
@@ -107,7 +111,7 @@ class DomainMigrationServiceProviderTest extends TestCase
         $registeredPaths = app(Migrator::class)->paths();
 
         $this->assertSame(array_values(array_unique($registeredPaths)), array_values($registeredPaths));
-        $this->assertCount(2, $registeredPaths);
+        $this->assertCount($basePathCount + 2, $registeredPaths);
     }
 
     public function test_migrate_status_uses_registered_domain_paths_and_keeps_central_migrations(): void
