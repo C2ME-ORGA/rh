@@ -4,16 +4,19 @@ namespace App\Domains\Employees\Models;
 
 use App\Domains\Employees\Enums\EmployeeStatus;
 use App\Domains\Employees\Models\Builders\EmployeeBuilder;
+use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\UseEloquentBuilder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Arr;
 use LogicException;
 
 /**
  * @property int $id
+ * @property int|null $user_id
  * @property string $employee_number
  * @property string $birth_name
  * @property string|null $usage_name
@@ -33,6 +36,7 @@ use LogicException;
  * @property string|null $establishment_name
  * @property EmployeeStatus $status
  * @property-read EmployeeBankDetails|null $bankDetails
+ * @property-read User|null $user
  */
 #[UseEloquentBuilder(EmployeeBuilder::class)]
 #[Fillable([
@@ -89,6 +93,7 @@ class Employee extends Model
     protected function casts(): array
     {
         return [
+            'user_id' => 'integer',
             'birth_date' => 'immutable_date',
             'company_entry_date' => 'immutable_date',
             'dependents_count' => 'integer',
@@ -125,6 +130,14 @@ class Employee extends Model
     public function toArray(): array
     {
         return Arr::except(parent::toArray(), self::SERIALIZATION_EXCLUDED_ATTRIBUTES);
+    }
+
+    /**
+     * @return BelongsTo<User, $this>
+     */
+    public function user(): BelongsTo
+    {
+        return $this->belongsTo(User::class);
     }
 
     /**

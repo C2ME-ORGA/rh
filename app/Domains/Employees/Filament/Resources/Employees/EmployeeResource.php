@@ -23,6 +23,7 @@ use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Auth;
 
 /**
@@ -39,6 +40,22 @@ class EmployeeResource extends Resource
     protected static ?string $pluralModelLabel = 'Salariés';
 
     protected static ?string $slug = 'employees';
+
+    public static function getEloquentQuery(): Builder
+    {
+        $user = Auth::user();
+
+        if (! $user instanceof User) {
+            return Employee::query()->whereRaw('0 = 1');
+        }
+
+        return Employee::query()->visibleTo($user);
+    }
+
+    public static function getRecordRouteBindingEloquentQuery(): Builder
+    {
+        return Employee::query();
+    }
 
     public static function form(Schema $schema): Schema
     {

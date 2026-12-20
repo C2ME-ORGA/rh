@@ -205,6 +205,7 @@ class EmployeeManagementTest extends EmployeeTestCase
     public function test_actions_refuse_users_without_required_permission(): void
     {
         $actor = $this->makeUser();
+        $this->grantAllEmployeePermissions($actor);
         $employee = $this->createEmployeeAs($actor);
         $unauthorized = $this->makeUser('unauthorized@example.test');
 

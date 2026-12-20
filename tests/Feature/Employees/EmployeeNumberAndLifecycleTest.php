@@ -24,6 +24,7 @@ class EmployeeNumberAndLifecycleTest extends EmployeeTestCase
     public function test_employee_can_be_created_without_a_user_account_and_with_automatic_number(): void
     {
         $actor = $this->makeUser();
+        $this->grantAllEmployeePermissions($actor);
         $usersBefore = User::query()->count();
 
         $employee = $this->createEmployeeAs($actor);
@@ -63,6 +64,7 @@ class EmployeeNumberAndLifecycleTest extends EmployeeTestCase
     public function test_employee_number_is_unique_in_database(): void
     {
         $actor = $this->makeUser();
+        $this->grantAllEmployeePermissions($actor);
         $this->createEmployeeAs($actor);
 
         $row = (array) DB::table('employees')->first();
@@ -76,6 +78,7 @@ class EmployeeNumberAndLifecycleTest extends EmployeeTestCase
     public function test_employee_number_is_immutable_after_attribution(): void
     {
         $actor = $this->makeUser();
+        $this->grantAllEmployeePermissions($actor);
         $employee = $this->createEmployeeAs($actor);
 
         try {
@@ -92,6 +95,7 @@ class EmployeeNumberAndLifecycleTest extends EmployeeTestCase
     public function test_employee_number_is_immutable_through_save_quietly(): void
     {
         $actor = $this->makeUser();
+        $this->grantAllEmployeePermissions($actor);
         $employee = $this->createEmployeeAs($actor);
 
         try {
@@ -108,6 +112,7 @@ class EmployeeNumberAndLifecycleTest extends EmployeeTestCase
     public function test_employee_number_is_immutable_through_mass_update(): void
     {
         $actor = $this->makeUser();
+        $this->grantAllEmployeePermissions($actor);
         $employee = $this->createEmployeeAs($actor);
 
         try {
@@ -153,6 +158,7 @@ class EmployeeNumberAndLifecycleTest extends EmployeeTestCase
         string $employeeNumberColumn,
     ): void {
         $actor = $this->makeUser();
+        $this->grantAllEmployeePermissions($actor);
         $employee = $this->createEmployeeAs($actor);
         $query = Employee::query()->whereKey($employee->getKey());
 
@@ -179,6 +185,7 @@ class EmployeeNumberAndLifecycleTest extends EmployeeTestCase
     public function test_ordinary_columns_can_still_be_incremented_and_decremented(): void
     {
         $actor = $this->makeUser();
+        $this->grantAllEmployeePermissions($actor);
         $employee = $this->createEmployeeAs($actor);
 
         Employee::query()
