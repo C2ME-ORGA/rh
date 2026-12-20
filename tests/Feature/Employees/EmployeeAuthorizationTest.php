@@ -3,6 +3,7 @@
 namespace Tests\Feature\Employees;
 
 use App\Domains\Employees\Filament\Resources\Employees\EmployeeResource;
+use App\Domains\Employees\Filament\Resources\Employees\Pages\EditEmployee;
 use App\Domains\Employees\Filament\Resources\Employees\Pages\ViewEmployee;
 use App\Domains\Employees\Models\Employee;
 use App\Domains\Employees\Policies\EmployeePolicy;
@@ -105,6 +106,74 @@ class EmployeeAuthorizationTest extends EmployeeTestCase
             ->assertForbidden();
     }
 
+    public function test_edit_page_requires_view_permission_even_with_update_permission(): void
+    {
+        $actor = $this->makeUser();
+        $this->grantAllEmployeePermissions($actor);
+        $employee = $this->createEmployeeAs($actor);
+        $user = $this->makeUser('editor@example.test');
+        $this->grantPermissions($user, [EmployeePolicy::ABILITY_UPDATE]);
+
+        $this->assertTrue($user->can('update', $employee));
+        $this->assertFalse($user->can('view', $employee));
+
+        $this->actingAs($user)
+            ->get(EmployeeResource::getUrl('edit', ['record' => $employee]))
+            ->assertForbidden();
+    }
+
+    public function test_edit_page_does_not_fill_form_before_view_permission_is_checked(): void
+    {
+        $actor = $this->makeUser();
+        $this->grantAllEmployeePermissions($actor);
+        $employee = $this->createEmployeeAs($actor);
+        $user = $this->makeUser('editor@example.test');
+        $this->grantPermissions($user, [EmployeePolicy::ABILITY_UPDATE]);
+
+        EditEmployeeAuthorizationProbe::$fillFormCalled = false;
+        $this->actingAs($user);
+
+        Livewire::test(EditEmployeeAuthorizationProbe::class, [
+            'record' => $employee->getKey(),
+        ])->assertForbidden();
+
+        $this->assertFalse(EditEmployeeAuthorizationProbe::$fillFormCalled);
+    }
+
+    public function test_edit_page_allows_user_with_view_and_update_permissions(): void
+    {
+        $actor = $this->makeUser();
+        $this->grantAllEmployeePermissions($actor);
+        $employee = $this->createEmployeeAs($actor);
+        $user = $this->makeUser('editor@example.test');
+        $this->grantPermissions($user, [
+            EmployeePolicy::ABILITY_VIEW,
+            EmployeePolicy::ABILITY_UPDATE,
+        ]);
+
+        $this->actingAs($user)
+            ->get(EmployeeResource::getUrl('edit', ['record' => $employee]))
+            ->assertOk()
+            ->assertSee('Dupont')
+            ->assertSee('jeanne.dupont@example.test');
+    }
+
+    public function test_edit_page_still_requires_update_permission_with_view(): void
+    {
+        $actor = $this->makeUser();
+        $this->grantAllEmployeePermissions($actor);
+        $employee = $this->createEmployeeAs($actor);
+        $user = $this->makeUser('viewer@example.test');
+        $this->grantPermissions($user, [EmployeePolicy::ABILITY_VIEW]);
+
+        $this->assertTrue($user->can('view', $employee));
+        $this->assertFalse($user->can('update', $employee));
+
+        $this->actingAs($user)
+            ->get(EmployeeResource::getUrl('edit', ['record' => $employee]))
+            ->assertForbidden();
+    }
+
     public function test_filament_bank_details_page_requires_bank_permission_even_with_general_view(): void
     {
         $actor = $this->makeUser();
@@ -163,5 +232,17 @@ class EmployeeAuthorizationTest extends EmployeeTestCase
         $this->actingAs($bankViewer)
             ->get(EmployeeResource::getUrl('bank-details', ['record' => $employee]))
             ->assertOk();
+    }
+}
+
+class EditEmployeeAuthorizationProbe extends EditEmployee
+{
+    public static bool $fillFormCalled = false;
+
+    protected function fillForm(): void
+    {
+        static::$fillFormCalled = true;
+
+        parent::fillForm();
     }
 }

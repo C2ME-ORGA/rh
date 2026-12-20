@@ -16,6 +16,14 @@ class EditEmployee extends EditRecord
 {
     protected static string $resource = EmployeeResource::class;
 
+    protected function authorizeAccess(): void
+    {
+        $record = $this->getRecord();
+
+        EmployeeResource::authorizeView($record);
+        EmployeeResource::authorizeEdit($record);
+    }
+
     /**
      * @return array<int, Action>
      */
