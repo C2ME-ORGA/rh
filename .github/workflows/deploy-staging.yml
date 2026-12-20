@@ -1,0 +1,386 @@
+name: Deploy Staging
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+jobs:
+  deploy-staging:
+    name: Déploiement staging
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Vérifier la référence main
+        shell: bash
+        env:
+          DEPLOY_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "${DEPLOY_REF}" != "refs/heads/main" ]]; then
+            echo "::error::Le déploiement staging est autorisé uniquement depuis la branche main (référence reçue : ${DEPLOY_REF})."
+            exit 1
+          fi
+
+      - name: Checkout du dépôt
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Vérifier le SHA du commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse HEAD)"
+          if [[ "${SHA}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::Le commit checkout (${SHA}) ne correspond pas au SHA de l'événement (${GITHUB_SHA})."
+            exit 1
+          fi
+          if [[ ! "${SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::SHA de commit invalide : ${SHA}."
+            exit 1
+          fi
+          echo "DEPLOY_SHA=${SHA}" >> "${GITHUB_ENV}"
+          echo "Commit à déployer : ${SHA}"
+
+      - name: Installer Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Installer les dépendances npm
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+
+      - name: Compiler les ressources frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run build
+
+      - name: Vérifier les assets compilés
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+
+          const buildDir = path.resolve('public/build');
+          const manifestPath = path.join(buildDir, 'manifest.json');
+
+          if (!fs.existsSync(manifestPath)) {
+            console.error('::error::Le manifeste Vite public/build/manifest.json est absent.');
+            process.exit(1);
+          }
+
+          let manifest;
+          try {
+            manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+          } catch (error) {
+            console.error(`::error::Manifeste Vite invalide : ${error.message}`);
+            process.exit(1);
+          }
+
+          const files = new Set();
+          for (const entry of Object.values(manifest)) {
+            if (!entry || typeof entry !== 'object') {
+              continue;
+            }
+            if (typeof entry.file === 'string') {
+              files.add(entry.file);
+            }
+            for (const key of ['css', 'assets']) {
+              if (!Array.isArray(entry[key])) {
+                continue;
+              }
+              for (const file of entry[key]) {
+                if (typeof file === 'string') {
+                  files.add(file);
+                }
+              }
+            }
+          }
+
+          if (files.size === 0) {
+            console.error('::error::Aucun fichier compilé trouvé dans le manifeste Vite.');
+            process.exit(1);
+          }
+
+          for (const file of files) {
+            const resolved = path.resolve(buildDir, file);
+            if (!resolved.startsWith(`${buildDir}${path.sep}`) || !fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+              console.error(`::error::Asset compilé introuvable ou invalide : ${file}`);
+              process.exit(1);
+            }
+          }
+
+          console.log(`Assets Vite vérifiés : ${files.size} fichier(s) présent(s).`);
+          NODE
+
+      - name: Créer l'archive de release
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHA="${DEPLOY_SHA}"
+          ARCHIVE_PATH="${RUNNER_TEMP}/rh-staging-${SHA}.tar.gz"
+          ARCHIVE_LIST="${RUNNER_TEMP}/rh-staging-${SHA}.tar.list"
+          export LC_ALL=C
+          tar \
+            --sort=name \
+            --mtime='UTC 1970-01-01' \
+            --owner=0 \
+            --group=0 \
+            --numeric-owner \
+            --exclude='./.git' \
+            --exclude='./.git/*' \
+            --exclude='./.github' \
+            --exclude='./.github/*' \
+            --exclude='./.env' \
+            --exclude='./.env.*' \
+            --exclude='./vendor' \
+            --exclude='./vendor/*' \
+            --exclude='./node_modules' \
+            --exclude='./node_modules/*' \
+            --exclude='./storage' \
+            --exclude='./storage/*' \
+            --exclude='./bootstrap/cache/*' \
+            --exclude='./database/*.sqlite' \
+            --exclude='./database/*.sqlite-journal' \
+            --exclude='./public/hot' \
+            --exclude='./public/storage' \
+            --exclude='./public/css/filament' \
+            --exclude='./public/css/filament/*' \
+            --exclude='./public/js/filament' \
+            --exclude='./public/js/filament/*' \
+            --exclude='./public/fonts/filament' \
+            --exclude='./public/fonts/filament/*' \
+            --exclude='./.phpunit.result.cache' \
+            --exclude='./.idea' \
+            --exclude='./.idea/*' \
+            --exclude='./.vscode' \
+            --exclude='./.vscode/*' \
+            --exclude='./auth.json' \
+            -C "${GITHUB_WORKSPACE}" -cf - . | gzip -n -9 > "${ARCHIVE_PATH}"
+          gzip -t "${ARCHIVE_PATH}"
+          tar -tzf "${ARCHIVE_PATH}" > "${ARCHIVE_LIST}"
+          test -s "${ARCHIVE_PATH}"
+          test -s "${ARCHIVE_LIST}"
+          echo "DEPLOY_ARCHIVE_PATH=${ARCHIVE_PATH}" >> "${GITHUB_ENV}"
+          echo "DEPLOY_ARCHIVE_LIST=${ARCHIVE_LIST}" >> "${GITHUB_ENV}"
+          echo "Archive créée : $(basename "${ARCHIVE_PATH}") ($(wc -c < "${ARCHIVE_PATH}") octets)"
+          sha256sum "${ARCHIVE_PATH}"
+
+      - name: Vérifier l'archive et ses exclusions
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE_PATH="${DEPLOY_ARCHIVE_PATH}"
+          ARCHIVE_LIST="${DEPLOY_ARCHIVE_LIST}"
+
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          if grep -Eq '(^|/)\.git(/|$)' "${ARCHIVE_LIST}"; then
+            fail "L'archive contient le répertoire .git."
+          fi
+          if grep -Eq '(^|/)\.env(\.|$)' "${ARCHIVE_LIST}"; then
+            fail "L'archive contient un fichier .env."
+          fi
+          if grep -Eq '^\./vendor(/|$)' "${ARCHIVE_LIST}"; then
+            fail "L'archive contient le répertoire vendor."
+          fi
+          if grep -Eq '^\./node_modules(/|$)' "${ARCHIVE_LIST}"; then
+            fail "L'archive contient le répertoire node_modules."
+          fi
+          if grep -Eq '^\./storage(/|$)' "${ARCHIVE_LIST}"; then
+            fail "L'archive contient le répertoire storage."
+          fi
+          if grep -Eq '^\./bootstrap/cache/.+[^/]$' "${ARCHIVE_LIST}"; then
+            fail "L'archive contient des fichiers dans bootstrap/cache."
+          fi
+          if grep -Eqi '(^|/)(id_rsa|id_ed25519|auth\.json|\.npmrc|\.phpunit\.result\.cache)(\.|$)|\.(pem|key|sqlite|sqlite-journal)$|^\./public/hot$' "${ARCHIVE_LIST}"; then
+            fail "L'archive contient un fichier potentiellement sensible ou interdit."
+          fi
+          if grep -Eq '^/|(^|/)\.\.(/|$)' "${ARCHIVE_LIST}"; then
+            fail "L'archive contient un chemin absolu ou une traversée de répertoire."
+          fi
+
+          for required in \
+            ./artisan \
+            ./composer.json \
+            ./composer.lock \
+            ./bootstrap/app.php \
+            ./bootstrap/providers.php \
+            ./config/app.php \
+            ./config/database.php \
+            ./config/filesystems.php \
+            ./config/queue.php \
+            ./public/index.php \
+            ./public/build/manifest.json \
+            ./resources/css/app.css \
+            ./resources/js/app.js
+          do
+            if ! grep -Fqx "${required}" "${ARCHIVE_LIST}"; then
+              fail "Fichier requis absent de l'archive : ${required}."
+            fi
+          done
+
+          if ! grep -Eq '^\./public/build/assets/.+' "${ARCHIVE_LIST}"; then
+            fail "Assets compilés absents de public/build/assets."
+          fi
+          if ! grep -Eq '^\./database/migrations/.+' "${ARCHIVE_LIST}"; then
+            fail "Migrations absentes de l'archive."
+          fi
+
+          if tar -tzf "${ARCHIVE_PATH}" | grep -Eq '(^|/)\.env(\.|$)|(^|/)\.git(/|$)'; then
+            fail "Contrôle final des exclusions échoué."
+          fi
+
+          echo "Archive valide : exclusions et fichiers requis vérifiés."
+
+      - name: Configurer la connexion SSH
+        shell: bash
+        env:
+          RH_STAGING_SSH_KEY: ${{ secrets.RH_STAGING_SSH_KEY }}
+          RH_STAGING_KNOWN_HOSTS: ${{ secrets.RH_STAGING_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "${RH_STAGING_SSH_KEY}" || -z "${RH_STAGING_KNOWN_HOSTS}" ]]; then
+            echo "::error::Les secrets RH_STAGING_SSH_KEY et RH_STAGING_KNOWN_HOSTS sont requis."
+            exit 1
+          fi
+          SSH_DIR="${RUNNER_TEMP}/rh-staging-ssh"
+          rm -rf -- "${SSH_DIR}"
+          install -d -m 700 "${SSH_DIR}"
+          printf '%s\n' "${RH_STAGING_SSH_KEY}" > "${SSH_DIR}/deploy_key"
+          printf '%s\n' "${RH_STAGING_KNOWN_HOSTS}" > "${SSH_DIR}/known_hosts"
+          chmod 600 "${SSH_DIR}/deploy_key" "${SSH_DIR}/known_hosts"
+          if ! ssh-keygen -y -P "" -f "${SSH_DIR}/deploy_key" >/dev/null 2>&1; then
+            echo "::error::La clé SSH du secret RH_STAGING_SSH_KEY doit être une clé dédiée sans passphrase."
+            exit 1
+          fi
+          if ! ssh-keygen -F '[rh-staging.c2me.fr]:5679' -f "${SSH_DIR}/known_hosts" >/dev/null; then
+            echo "::error::L'entrée known_hosts pour [rh-staging.c2me.fr]:5679 est absente ou invalide."
+            exit 1
+          fi
+          echo "Identifiants SSH staging configurés (clé privée et known_hosts)."
+
+      - name: Transmettre l'archive vers staging (upload)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SSH_DIR="${RUNNER_TEMP}/rh-staging-ssh"
+          if [[ ! -s "${DEPLOY_ARCHIVE_PATH}" ]]; then
+            echo "::error::Archive de release introuvable ou vide."
+            exit 1
+          fi
+          if [[ ! "${DEPLOY_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::SHA de déploiement invalide."
+            exit 1
+          fi
+          SSH_OPTS=(
+            -T
+            -p 5679
+            -i "${SSH_DIR}/deploy_key"
+            -o BatchMode=yes
+            -o IdentitiesOnly=yes
+            -o PasswordAuthentication=no
+            -o KbdInteractiveAuthentication=no
+            -o PreferredAuthentications=publickey
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="${SSH_DIR}/known_hosts"
+            -o GlobalKnownHostsFile=/dev/null
+            -o UpdateHostKeys=no
+            -o ConnectTimeout=20
+            -o ServerAliveInterval=15
+            -o ServerAliveCountMax=4
+          )
+          echo "Upload de l'archive vers staging (SHA ${DEPLOY_SHA})..."
+          ssh "${SSH_OPTS[@]}" deploy@rh-staging.c2me.fr "upload ${DEPLOY_SHA}" < "${DEPLOY_ARCHIVE_PATH}"
+          echo "Upload terminé."
+
+      - name: Préparer la release sur staging (prepare)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SSH_DIR="${RUNNER_TEMP}/rh-staging-ssh"
+          if [[ ! "${DEPLOY_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::SHA de déploiement invalide."
+            exit 1
+          fi
+          SSH_OPTS=(
+            -T
+            -p 5679
+            -i "${SSH_DIR}/deploy_key"
+            -o BatchMode=yes
+            -o IdentitiesOnly=yes
+            -o PasswordAuthentication=no
+            -o KbdInteractiveAuthentication=no
+            -o PreferredAuthentications=publickey
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="${SSH_DIR}/known_hosts"
+            -o GlobalKnownHostsFile=/dev/null
+            -o UpdateHostKeys=no
+            -o ConnectTimeout=20
+            -o ServerAliveInterval=15
+            -o ServerAliveCountMax=4
+          )
+          echo "Préparation de la release staging (SHA ${DEPLOY_SHA})..."
+          ssh "${SSH_OPTS[@]}" deploy@rh-staging.c2me.fr "prepare ${DEPLOY_SHA}"
+          echo "Préparation terminée."
+
+      - name: Activer la release sur staging (activate)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SSH_DIR="${RUNNER_TEMP}/rh-staging-ssh"
+          if [[ ! "${DEPLOY_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::SHA de déploiement invalide."
+            exit 1
+          fi
+          SSH_OPTS=(
+            -T
+            -p 5679
+            -i "${SSH_DIR}/deploy_key"
+            -o BatchMode=yes
+            -o IdentitiesOnly=yes
+            -o PasswordAuthentication=no
+            -o KbdInteractiveAuthentication=no
+            -o PreferredAuthentications=publickey
+            -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="${SSH_DIR}/known_hosts"
+            -o GlobalKnownHostsFile=/dev/null
+            -o UpdateHostKeys=no
+            -o ConnectTimeout=20
+            -o ServerAliveInterval=15
+            -o ServerAliveCountMax=4
+          )
+          echo "Activation de la release staging (SHA ${DEPLOY_SHA})..."
+          ssh "${SSH_OPTS[@]}" deploy@rh-staging.c2me.fr "activate ${DEPLOY_SHA}"
+          echo "Activation terminée."
+
+      - name: Nettoyer les identifiants SSH temporaires du runner
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf -- "${RUNNER_TEMP}/rh-staging-ssh"
