@@ -14,7 +14,8 @@ Application de gestion des ressources humaines construite comme un **monolithe m
 Les conventions d'architecture et les règles de développement sont détaillées dans :
 
 - [`AGENTS.md`](AGENTS.md) — consignes de développement pour les agents et les développeurs ;
-- [`docs/architecture.md`](docs/architecture.md) — architecture modulaire, mécanismes de découverte, communication inter-domaines et limites actuelles.
+- [`docs/architecture.md`](docs/architecture.md) — architecture modulaire, mécanismes de découverte, communication inter-domaines et limites actuelles ;
+- [`docs/deployment-staging.md`](docs/deployment-staging.md) — pipeline de déploiement staging GitHub Actions (RC-35).
 
 ## Périmètre fonctionnel
 
@@ -209,6 +210,10 @@ Le contrôle global `vendor\bin\pint --test` passe désormais sur l'ensemble du 
 Le workflow `.github/workflows/ci.yml` est déclenché sur `push` vers `main` et sur `pull_request` vers `main`. Sous PHP 8.4 et Node 24, il exécute : installation Composer, validation Composer, installation npm (`npm ci`), build Vite (`npm run build`), Laravel Pint (`vendor/bin/pint --test`) et tests PHPUnit sur SQLite en mémoire (`php artisan test --do-not-cache-result`). La CI a été exécutée avec succès sur le commit `600a4b1fdd1618f44bb6ee06f5652ada74345449`. Elle ne réalise aucun déploiement et ne valide ni MySQL, ni Redis, ni MariaDB.
 
 PHPStan et Larastan ne sont pas installés ni configurés ; leur mise en place relève du périmètre RC-15 / RC-35 et n'est pas anticipée dans cette mission.
+
+### Déploiement staging (GitHub Actions)
+
+Le workflow `.github/workflows/deploy-staging.yml` déploie `main` vers l'environnement staging `rh-staging.c2me.fr` sur `push` et via `workflow_dispatch` déclenché depuis `main` uniquement. Il construit l'archive de release, la transmet par SSH au serveur via les commandes `upload`, `prepare` puis `activate` du dispatcher existant, sans migration ni modification de `.env` et sans déploiement production. La documentation complète, les secrets GitHub à configurer et les limites sont dans [`docs/deployment-staging.md`](docs/deployment-staging.md). Aucun déploiement staging réel n'a encore été validé.
 
 ## Stockage
 
