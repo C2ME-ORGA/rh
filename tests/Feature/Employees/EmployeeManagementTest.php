@@ -49,6 +49,34 @@ class EmployeeManagementTest extends EmployeeTestCase
         $this->assertSame(0, Employee::query()->count());
     }
 
+    public function test_establishment_name_is_optional_and_limited_to_150_characters(): void
+    {
+        $actor = $this->makeUser();
+        $this->grantAllEmployeePermissions($actor);
+        $employee = $this->createEmployeeAs($actor, [
+            'establishment_name' => str_repeat('A', 150),
+        ]);
+
+        $this->assertSame(str_repeat('A', 150), $employee->fresh()?->establishment_name);
+
+        $updated = app(UpdateEmployee::class)->execute($employee, [
+            'establishment_name' => '',
+        ], $actor);
+
+        $this->assertNull($updated->establishment_name);
+
+        try {
+            app(UpdateEmployee::class)->execute($employee, [
+                'establishment_name' => str_repeat('A', 151),
+            ], $actor);
+            $this->fail('La longueur maximale de l’établissement aurait dû être contrôlée.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('establishment_name', $exception->errors());
+        }
+
+        $this->assertNull($employee->fresh()?->establishment_name);
+    }
+
     public function test_required_administrative_fields_and_manual_employee_number_are_rejected(): void
     {
         $actor = $this->makeUser();

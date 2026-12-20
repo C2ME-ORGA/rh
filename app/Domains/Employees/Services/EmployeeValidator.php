@@ -20,7 +20,7 @@ final class EmployeeValidator
         return $this->validate($data, $this->rules(required: true), [
             'usage_name',
             'address_complement',
-            'establishment',
+            'establishment_name',
         ], uppercaseCountryCode: true);
     }
 
@@ -33,7 +33,7 @@ final class EmployeeValidator
         return $this->validate($data, $this->rules(required: false), [
             'usage_name',
             'address_complement',
-            'establishment',
+            'establishment_name',
         ], uppercaseCountryCode: true);
     }
 
@@ -111,8 +111,8 @@ final class EmployeeValidator
             'personal_email' => [...$requiredRules, 'email', 'max:255'],
             'marital_status' => [...$requiredRules, 'string', 'max:50'],
             'dependents_count' => [...$requiredRules, 'integer', 'min:0', 'max:65535'],
-            'hire_date' => [...$requiredRules, 'date'],
-            'establishment' => [...$nullableRules, 'string', 'max:255'],
+            'company_entry_date' => [...$requiredRules, 'date'],
+            'establishment_name' => [...$nullableRules, 'string', 'max:150'],
         ];
     }
 }

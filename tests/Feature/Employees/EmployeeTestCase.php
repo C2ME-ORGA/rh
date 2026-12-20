@@ -36,8 +36,8 @@ abstract class EmployeeTestCase extends TestCase
             'personal_email' => 'jeanne.dupont@example.test',
             'marital_status' => 'Célibataire',
             'dependents_count' => 0,
-            'hire_date' => '2026-01-05',
-            'establishment' => null,
+            'company_entry_date' => '2026-01-05',
+            'establishment_name' => null,
         ], $overrides);
     }
 

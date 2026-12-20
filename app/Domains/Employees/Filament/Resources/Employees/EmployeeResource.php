@@ -128,12 +128,12 @@ class EmployeeResource extends Resource
                 Section::make('Informations administratives')
                     ->columns(2)
                     ->schema([
-                        DatePicker::make('hire_date')
+                        DatePicker::make('company_entry_date')
                             ->label('Date d’entrée dans l’entreprise')
                             ->required(),
-                        TextInput::make('establishment')
+                        TextInput::make('establishment_name')
                             ->label('Établissement de rattachement')
-                            ->maxLength(255),
+                            ->maxLength(150),
                     ]),
             ]);
     }
@@ -181,8 +181,8 @@ class EmployeeResource extends Resource
                 Section::make('Informations administratives')
                     ->columns(2)
                     ->schema([
-                        TextEntry::make('hire_date')->label('Date d’entrée dans l’entreprise')->date('d/m/Y'),
-                        TextEntry::make('establishment')->label('Établissement de rattachement')->placeholder('Non renseigné'),
+                        TextEntry::make('company_entry_date')->label('Date d’entrée dans l’entreprise')->date('d/m/Y'),
+                        TextEntry::make('establishment_name')->label('Établissement de rattachement')->placeholder('Non renseigné'),
                     ]),
             ]);
     }

@@ -29,8 +29,8 @@ use LogicException;
  * @property string $personal_email
  * @property string $marital_status
  * @property int $dependents_count
- * @property CarbonImmutable $hire_date
- * @property string|null $establishment
+ * @property CarbonImmutable $company_entry_date
+ * @property string|null $establishment_name
  * @property EmployeeStatus $status
  * @property-read EmployeeBankDetails|null $bankDetails
  */
@@ -50,8 +50,8 @@ use LogicException;
     'personal_email',
     'marital_status',
     'dependents_count',
-    'hire_date',
-    'establishment',
+    'company_entry_date',
+    'establishment_name',
 ])]
 class Employee extends Model
 {
@@ -90,7 +90,7 @@ class Employee extends Model
     {
         return [
             'birth_date' => 'immutable_date',
-            'hire_date' => 'immutable_date',
+            'company_entry_date' => 'immutable_date',
             'dependents_count' => 'integer',
             'status' => EmployeeStatus::class,
         ];

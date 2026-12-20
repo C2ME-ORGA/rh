@@ -15,8 +15,10 @@ Champs gérés :
 - identité : `employee_number` (matricule unique), `birth_name`, `usage_name` (facultatif), `first_names`, `birth_date`, `birth_place` ;
 - coordonnées : `address`, `address_complement` (facultatif), `postal_code`, `city`, `country_code` (ISO alpha-2), `personal_phone`, `personal_email` ;
 - situation personnelle : `marital_status`, `dependents_count` ;
-- informations administratives : `hire_date`, `establishment` (facultatif) ;
+- informations administratives : `company_entry_date`, `establishment_name` (facultatif, 150 caractères maximum) ;
 - statut du dossier : `status` (`active` / `inactive`, cast vers l’énumération `EmployeeStatus`).
+
+La migration additive `2026_12_21_000002_rename_employee_administrative_columns.php` aligne les colonnes historiques `hire_date` et `establishment` sur `company_entry_date` et `establishment_name` (`VARCHAR(150)`, nullable), sans modifier les migrations de création.
 
 Le modèle `Employee` ne contient volontairement aucune donnée contractuelle faisant autorité (emploi, statut professionnel, classification, niveau conventionnel, type de contrat, rémunération, périodes d’effet). Aucune colonne redondante n’a été ajoutée pour ces informations.
 

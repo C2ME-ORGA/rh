@@ -30,6 +30,7 @@ class EmployeeNumberAndLifecycleTest extends EmployeeTestCase
 
         $this->assertSame('0001', $employee->employee_number);
         $this->assertSame(EmployeeStatus::Active, $employee->status);
+        $this->assertSame('2026-01-05', $employee->company_entry_date->toDateString());
         $this->assertSame(1, Employee::query()->count());
         $this->assertSame($usersBefore, User::query()->count());
         $this->assertNull($employee->bankDetails);
@@ -182,39 +183,39 @@ class EmployeeNumberAndLifecycleTest extends EmployeeTestCase
 
         Employee::query()
             ->whereKey($employee->getKey())
-            ->increment('dependents_count', 2, ['establishment' => 'Siège']);
+            ->increment('dependents_count', 2, ['establishment_name' => 'Siège']);
 
         $fresh = $employee->fresh();
 
         $this->assertSame(2, $fresh?->dependents_count);
-        $this->assertSame('Siège', $fresh?->establishment);
+        $this->assertSame('Siège', $fresh?->establishment_name);
 
         Employee::query()
             ->whereKey($employee->getKey())
-            ->decrement('dependents_count', 1, ['establishment' => 'Annexe']);
+            ->decrement('dependents_count', 1, ['establishment_name' => 'Annexe']);
 
         $fresh = $employee->fresh();
 
         $this->assertSame(1, $fresh?->dependents_count);
-        $this->assertSame('Annexe', $fresh?->establishment);
+        $this->assertSame('Annexe', $fresh?->establishment_name);
 
         Employee::query()
             ->whereKey($employee->getKey())
-            ->incrementEach(['dependents_count' => 3], ['establishment' => 'Agence']);
+            ->incrementEach(['dependents_count' => 3], ['establishment_name' => 'Agence']);
 
         $fresh = $employee->fresh();
 
         $this->assertSame(4, $fresh?->dependents_count);
-        $this->assertSame('Agence', $fresh?->establishment);
+        $this->assertSame('Agence', $fresh?->establishment_name);
 
         Employee::query()
             ->whereKey($employee->getKey())
-            ->decrementEach(['dependents_count' => 2], ['establishment' => 'Siège']);
+            ->decrementEach(['dependents_count' => 2], ['establishment_name' => 'Siège']);
 
         $fresh = $employee->fresh();
 
         $this->assertSame(2, $fresh?->dependents_count);
-        $this->assertSame('Siège', $fresh?->establishment);
+        $this->assertSame('Siège', $fresh?->establishment_name);
         $this->assertSame('0001', $fresh?->employee_number);
     }
 
