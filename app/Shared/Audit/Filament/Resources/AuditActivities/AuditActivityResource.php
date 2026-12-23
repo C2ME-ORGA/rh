@@ -59,7 +59,7 @@ class AuditActivityResource extends Resource
     public static function getEloquentQuery(): Builder
     {
         return AuditActivity::query()
-            ->with('causer')
+            ->with('causerUser')
             ->where('log_name', SpatieAuditLogger::LOG_NAME);
     }
 
@@ -217,6 +217,7 @@ class AuditActivityResource extends Resource
 
                         if (is_scalar($value) && ctype_digit((string) $value)) {
                             $query
+                                ->where('properties->actor_type', AuditActorType::User->value)
                                 ->where('causer_type', (new User)->getMorphClass())
                                 ->where('causer_id', (int) $value);
                         }
@@ -399,18 +400,31 @@ class AuditActivityResource extends Resource
         }
 
         if ($actorType === AuditActorType::User->value) {
-            $causer = $record->causer;
-
-            if ($causer instanceof User) {
-                return "{$causer->name} (#{$record->causer_id})";
-            }
-
-            return $record->causer_id !== null
-                ? "Utilisateur #{$record->causer_id} (introuvable)"
-                : 'Utilisateur (introuvable)';
+            return self::userActorLabel($record);
         }
 
         return 'Non renseigné';
+    }
+
+    private static function userActorLabel(AuditActivity $record): string
+    {
+        $causerId = $record->causer_id === null ? null : (int) $record->causer_id;
+
+        if ($causerId === null || $causerId < 1) {
+            return 'Utilisateur (identité incomplète)';
+        }
+
+        if ($record->causer_type !== (new User)->getMorphClass()) {
+            return "Utilisateur #{$causerId} (type incohérent)";
+        }
+
+        $causer = $record->causerUser;
+
+        if ($causer instanceof User) {
+            return "{$causer->name} (#{$causerId})";
+        }
+
+        return "Utilisateur #{$causerId} (introuvable)";
     }
 
     private static function outcomeLabel(mixed $state): string

@@ -17,21 +17,24 @@ permissions:
 
 jobs:
   quality:
-    name: Qualité et tests
+    name: Qualité et tests (PHP ${{ matrix.php }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      # Clé factice réservée à la CI (aucun secret réel).
-      APP_KEY: "base64:cmgtYzJtZS1jaS10ZXN0aW5nLW9ubHkta2V5LTAwMDA="
+    strategy:
+      fail-fast: false
+      matrix:
+        php:
+          - "8.4"
+          - "8.5"
 
     steps:
       - name: Checkout du dépôt
         uses: actions/checkout@v4
 
-      - name: Installer PHP 8.4 et les extensions requises
+      - name: Installer PHP ${{ matrix.php }} et les extensions requises
         uses: shivammathur/setup-php@v2
         with:
-          php-version: "8.4"
+          php-version: ${{ matrix.php }}
           extensions: mbstring, xml, curl, zip, intl, bcmath, pdo_sqlite, sqlite3
           coverage: none
 
@@ -43,6 +46,12 @@ jobs:
 
       - name: Installer les dépendances Composer
         run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Initialiser l'environnement de test
+        run: cp .env.example .env
+
+      - name: Générer la clé applicative de test
+        run: php artisan key:generate --force --no-interaction
 
       - name: Valider Composer
         run: composer validate --no-check-publish

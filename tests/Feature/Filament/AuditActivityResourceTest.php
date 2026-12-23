@@ -56,7 +56,7 @@ class AuditActivityResourceTest extends TestCase
         $this->assertFalse(Route::has('filament.employee.resources.audit-events.view'));
 
         $this->assertSame(['index', 'view'], array_keys(AuditActivityResource::getPages()));
-        $this->assertArrayHasKey('causer', AuditActivityResource::getEloquentQuery()->getEagerLoads());
+        $this->assertArrayHasKey('causerUser', AuditActivityResource::getEloquentQuery()->getEagerLoads());
     }
 
     public function test_technical_admin_can_consult_audit_events_and_details(): void
@@ -339,6 +339,18 @@ class AuditActivityResourceTest extends TestCase
             ],
         );
 
+        $otherTypeEventWithSystemCategory = $this->insertRawAuditRow(
+            action: 'system.updated',
+            causerType: 'App\\Domains\\Employees\\Models\\Employee',
+            causerId: $actorId,
+            properties: [
+                'actor_type' => AuditActorType::System->value,
+                'outcome' => AuditOutcome::Success->value,
+                'failure_reason' => null,
+                'ip_address' => null,
+            ],
+        );
+
         $deletedActor = User::factory()->create(['name' => 'Acteur Supprimé']);
         $deletedActorId = (int) $deletedActor->getKey();
         $deletedActorEvent = $this->recordEvent(
@@ -355,19 +367,148 @@ class AuditActivityResourceTest extends TestCase
         $this->actingAs($admin);
 
         Livewire::test(ListAuditActivities::class)
-            ->assertCanSeeTableRecords([$realEvent, $otherTypeEvent, $deletedActorEvent])
+            ->assertCanSeeTableRecords([$realEvent, $otherTypeEvent, $otherTypeEventWithSystemCategory, $deletedActorEvent])
+            ->assertTableColumnStateSet(
+                'actor',
+                "Utilisateur #{$actorId} (type incohérent)",
+                $otherTypeEvent,
+            )
+            ->assertTableColumnStateSet('actor_type', 'system', $otherTypeEventWithSystemCategory)
+            ->assertTableColumnStateSet('actor', 'Système', $otherTypeEventWithSystemCategory)
             ->filterTable('actor', (string) $actorId)
             ->assertCanSeeTableRecords([$realEvent])
-            ->assertCanNotSeeTableRecords([$otherTypeEvent, $deletedActorEvent])
+            ->assertCanNotSeeTableRecords([$otherTypeEvent, $otherTypeEventWithSystemCategory, $deletedActorEvent])
             ->resetTableFilters()
             ->filterTable('actor', (string) $deletedActorId)
             ->assertCanSeeTableRecords([$deletedActorEvent])
-            ->assertCanNotSeeTableRecords([$realEvent, $otherTypeEvent])
+            ->assertCanNotSeeTableRecords([$realEvent, $otherTypeEvent, $otherTypeEventWithSystemCategory])
             ->assertTableColumnStateSet(
                 'actor',
                 "Utilisateur #{$deletedActorId} (introuvable)",
                 $deletedActorEvent,
             );
+    }
+
+    public function test_inconsistent_historical_actor_fields_are_handled_safely(): void
+    {
+        $admin = $this->makeUserWithRole(SystemRole::TechnicalAdmin, 'admin@example.test');
+        $user = User::factory()->create(['name' => 'Utilisateur Cible']);
+        $userId = (int) $user->getKey();
+        $canonicalCauserType = (new User)->getMorphClass();
+
+        $validUserEvent = $this->recordEvent(
+            action: 'user.created',
+            actorType: AuditActorType::User,
+            actorId: $userId,
+        );
+
+        $systemWithCauser = $this->insertRawAuditRow(
+            action: 'system.with_causer',
+            causerType: $canonicalCauserType,
+            causerId: $userId,
+            properties: [
+                'actor_type' => AuditActorType::System->value,
+                'outcome' => AuditOutcome::Success->value,
+                'failure_reason' => null,
+                'ip_address' => null,
+            ],
+        );
+
+        $anonymousWithCauser = $this->insertRawAuditRow(
+            action: 'anonymous.with_causer',
+            causerType: $canonicalCauserType,
+            causerId: $userId,
+            properties: [
+                'actor_type' => AuditActorType::Anonymous->value,
+                'outcome' => AuditOutcome::Success->value,
+                'failure_reason' => null,
+                'ip_address' => null,
+            ],
+        );
+
+        $userWithUnknownMorphType = $this->insertRawAuditRow(
+            action: 'user.unknown_morph_type',
+            causerType: 'unknown_historical_morph_type',
+            causerId: $userId,
+            properties: [
+                'actor_type' => AuditActorType::User->value,
+                'outcome' => AuditOutcome::Success->value,
+                'failure_reason' => null,
+                'ip_address' => null,
+            ],
+        );
+
+        $userWithoutCauserId = $this->insertRawAuditRow(
+            action: 'user.missing_causer',
+            causerType: $canonicalCauserType,
+            causerId: null,
+            properties: [
+                'actor_type' => AuditActorType::User->value,
+                'outcome' => AuditOutcome::Success->value,
+                'failure_reason' => null,
+                'ip_address' => null,
+            ],
+        );
+
+        $unknownActorTypeWithCauser = $this->insertRawAuditRow(
+            action: 'unknown.actor_type',
+            causerType: $canonicalCauserType,
+            causerId: $userId,
+            properties: [
+                'actor_type' => 'unknown_type',
+                'outcome' => AuditOutcome::Success->value,
+                'failure_reason' => null,
+                'ip_address' => null,
+            ],
+        );
+
+        $this->actingAs($admin);
+
+        Livewire::test(ListAuditActivities::class)
+            ->assertOk()
+            ->assertCanSeeTableRecords([
+                $validUserEvent,
+                $systemWithCauser,
+                $anonymousWithCauser,
+                $userWithUnknownMorphType,
+                $userWithoutCauserId,
+                $unknownActorTypeWithCauser,
+            ])
+            ->assertTableColumnStateSet('actor_type', 'user', $validUserEvent)
+            ->assertTableColumnStateSet('actor', "Utilisateur Cible (#{$userId})", $validUserEvent)
+            ->assertTableColumnStateSet('actor_type', 'system', $systemWithCauser)
+            ->assertTableColumnStateSet('actor', 'Système', $systemWithCauser)
+            ->assertTableColumnStateSet('actor_type', 'anonymous', $anonymousWithCauser)
+            ->assertTableColumnStateSet('actor', 'Anonyme', $anonymousWithCauser)
+            ->assertTableColumnStateSet('actor_type', 'user', $userWithUnknownMorphType)
+            ->assertTableColumnStateSet(
+                'actor',
+                "Utilisateur #{$userId} (type incohérent)",
+                $userWithUnknownMorphType,
+            )
+            ->assertTableColumnStateSet('actor_type', 'user', $userWithoutCauserId)
+            ->assertTableColumnStateSet('actor', 'Utilisateur (identité incomplète)', $userWithoutCauserId)
+            ->assertTableColumnFormattedStateSet('actor_type', 'Non renseigné', $unknownActorTypeWithCauser)
+            ->assertTableColumnStateSet('actor', 'Non renseigné', $unknownActorTypeWithCauser)
+            ->filterTable('actor', (string) $userId)
+            ->assertCanSeeTableRecords([$validUserEvent])
+            ->assertCanNotSeeTableRecords([
+                $systemWithCauser,
+                $anonymousWithCauser,
+                $userWithUnknownMorphType,
+                $userWithoutCauserId,
+                $unknownActorTypeWithCauser,
+            ]);
+
+        $this->get(route('filament.admin.resources.audit-events.view', ['record' => $systemWithCauser->getKey()]))
+            ->assertOk()
+            ->assertSee('Système')
+            ->assertDontSee('Utilisateur Cible');
+
+        $this->get(route('filament.admin.resources.audit-events.view', ['record' => $anonymousWithCauser->getKey()]))
+            ->assertOk()
+            ->assertSee('Anonyme')
+            ->assertDontSee('Utilisateur Cible');
     }
 
     public function test_actor_filter_uses_the_canonical_morph_class_when_a_morph_map_is_configured(): void

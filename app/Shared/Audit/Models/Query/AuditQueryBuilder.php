@@ -2,7 +2,8 @@
 
 namespace App\Shared\Audit\Models\Query;
 
-use App\Shared\Audit\Models\Builders\AuditActivityBuilder;
+use App\Shared\Audit\Services\AuditWriteScope;
+use Closure;
 use Illuminate\Database\Query\Builder;
 use LogicException;
 
@@ -49,7 +50,13 @@ final class AuditQueryBuilder extends Builder
      */
     public function insertGetId(array $values, $sequence = null): int
     {
-        if (! $this->isAuthorizedAuditInsertion()) {
+        $consume = Closure::bind(
+            static fn (): bool => AuditWriteScope::consumeQueryInsert(),
+            null,
+            AuditWriteScope::class,
+        );
+
+        if (! $consume instanceof Closure || ! $consume()) {
             $this->deny('insertGetId');
         }
 
@@ -158,22 +165,6 @@ final class AuditQueryBuilder extends Builder
     public function truncate(): never
     {
         $this->deny('truncate');
-    }
-
-    private function isAuthorizedAuditInsertion(): bool
-    {
-        $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 12);
-
-        foreach ($trace as $frame) {
-            if (
-                ($frame['class'] ?? null) === AuditActivityBuilder::class
-                && $frame['function'] === 'insertGetId'
-            ) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private function deny(string $operation): never

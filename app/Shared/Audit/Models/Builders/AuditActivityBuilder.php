@@ -3,9 +3,9 @@
 namespace App\Shared\Audit\Models\Builders;
 
 use App\Shared\Audit\Models\AuditActivity;
-use App\Shared\Audit\Services\SpatieAuditLogger;
+use App\Shared\Audit\Services\AuditWriteScope;
+use Closure;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Model;
 use LogicException;
 
 /**
@@ -150,42 +150,17 @@ final class AuditActivityBuilder extends Builder
      */
     public function insertGetId(array $values, $sequence = null): int
     {
-        if (! $this->isAuthorizedInsertionStack()) {
+        $allowInsert = Closure::bind(
+            static fn (AuditActivity $activity): bool => AuditWriteScope::allowBuilderInsert($activity),
+            null,
+            AuditWriteScope::class,
+        );
+
+        if (! $allowInsert instanceof Closure || ! $allowInsert($this->getModel())) {
             $this->deny('insertGetId');
         }
 
         return parent::insertGetId($values, $sequence);
-    }
-
-    /**
-     * L'insertion Eloquent n'est autorisée que dans la pile d'appel exacte
-     * d'une sauvegarde initiée par SpatieAuditLogger::record(). Aucun état
-     * statique ni méthode publique d'autorisation n'est utilisé.
-     */
-    private function isAuthorizedInsertionStack(): bool
-    {
-        $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 7);
-
-        return $this->frameMatches($trace, 2, Model::class, 'insertAndSetId')
-            && $this->frameMatches($trace, 3, Model::class, 'performInsert')
-            && $this->frameMatches($trace, 4, Model::class, 'save')
-            && $this->frameMatches($trace, 5, AuditActivity::class, 'save')
-            && $this->frameMatches($trace, 6, SpatieAuditLogger::class, 'record');
-    }
-
-    /**
-     * @param  list<array<string, mixed>>  $trace
-     */
-    private function frameMatches(array $trace, int $index, string $class, string $function): bool
-    {
-        $frame = $trace[$index] ?? null;
-
-        if (! is_array($frame)) {
-            return false;
-        }
-
-        return ($frame['class'] ?? null) === $class
-            && ($frame['function'] ?? null) === $function;
     }
 
     /**

@@ -4,6 +4,7 @@ namespace Tests\Feature\Architecture;
 
 use App\Shared\Audit\Contracts\AuditLogger;
 use App\Shared\Audit\Data\AuditEventData;
+use App\Shared\Audit\Services\AuditWriteScope;
 use App\Shared\Authorization\Contracts\AuthorizationService;
 use App\Shared\Authorization\Enums\SystemRole;
 use ReflectionClass;
@@ -182,6 +183,92 @@ class AuditIsolationTest extends TestCase
         }
 
         $this->assertSame([], $violations, implode(PHP_EOL, $violations));
+    }
+
+    public function test_audit_write_scope_is_referenced_only_by_internal_audit_components(): void
+    {
+        $allowedPaths = array_map(
+            fn (string $path): string => $this->normalizePath(base_path($path)),
+            [
+                'app/Shared/Audit/Providers/AuditServiceProvider.php',
+                'app/Shared/Audit/Services/SpatieAuditLogger.php',
+                'app/Shared/Audit/Models/AuditActivity.php',
+                'app/Shared/Audit/Models/Builders/AuditActivityBuilder.php',
+                'app/Shared/Audit/Models/Query/AuditQueryBuilder.php',
+            ],
+        );
+
+        $references = array_values(array_filter(
+            (new PhpReferenceExtractor)->referencesInDirectory(
+                app_path(),
+                'App\\Shared\\Audit\\Services',
+            ),
+            fn (array $entry): bool => $entry['reference'] === AuditWriteScope::class,
+        ));
+
+        $violations = [];
+        $foundPaths = [];
+
+        foreach ($references as $reference) {
+            $path = $this->normalizePath($reference['file']);
+            $foundPaths[] = $path;
+
+            if (! in_array($path, $allowedPaths, true)) {
+                $relativePath = str_replace(
+                    '\\',
+                    '/',
+                    ltrim(substr($path, strlen($this->normalizePath(base_path()))), '/'),
+                );
+                $violations[] = "Référence interdite à AuditWriteScope dans {$relativePath}";
+            }
+        }
+
+        $qualifiedReferencePaths = array_values(array_filter(
+            $allowedPaths,
+            fn (string $path): bool => ! str_ends_with($path, '/Services/SpatieAuditLogger.php'),
+        ));
+        sort($qualifiedReferencePaths, SORT_STRING);
+        $foundPaths = array_values(array_unique($foundPaths));
+        sort($foundPaths, SORT_STRING);
+
+        $this->assertSame([], $violations, implode(PHP_EOL, $violations));
+        $this->assertSame($qualifiedReferencePaths, $foundPaths);
+        $this->assertStringContainsString(
+            'AuditWriteScope',
+            (string) file_get_contents(app_path('Shared/Audit/Services/SpatieAuditLogger.php')),
+        );
+    }
+
+    public function test_audit_production_code_does_not_use_debug_backtrace(): void
+    {
+        $violations = [];
+        $files = Finder::create()
+            ->files()
+            ->in(app_path('Shared/Audit'))
+            ->name('*.php')
+            ->sortByName();
+
+        foreach ($files as $file) {
+            $path = $file->getRealPath() ?: $file->getPathname();
+            $code = file_get_contents($path);
+
+            if ($code === false) {
+                continue;
+            }
+
+            foreach (token_get_all($code) as $token) {
+                if (is_array($token) && $token[0] === T_STRING && $token[1] === 'debug_backtrace') {
+                    $violations[] = "debug_backtrace() encore présent dans {$path}";
+                }
+            }
+        }
+
+        $this->assertSame([], $violations, implode(PHP_EOL, $violations));
+    }
+
+    private function normalizePath(string $path): string
+    {
+        return str_replace('\\', '/', $path);
     }
 
     public function test_audit_filament_uses_existing_authorization_and_exposes_no_write_mechanism(): void

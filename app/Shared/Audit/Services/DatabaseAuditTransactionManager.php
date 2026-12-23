@@ -47,6 +47,9 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
 
         $this->transactionContext->begin($connectionName);
 
+        $businessException = null;
+        $rollbackFailure = null;
+
         try {
             $this->transactionContext->runManagerAction(
                 fn () => $database->beginTransaction(),
@@ -77,26 +80,25 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
 
             return $result;
         } catch (Throwable $exception) {
+            $businessException = $exception;
             $rollbackFailure = $this->rollBackManagedTransaction($database);
-
-            $this->transactionContext->end();
-
-            if ($rollbackFailure !== null && $rollbackFailure !== $exception) {
-                Log::critical('Échec critique du rollback de la transaction Audit contrôlée.', [
-                    'connection' => $connectionName,
-                    'exception' => $rollbackFailure,
-                    'business_exception' => $exception,
-                ]);
-            }
-
-            if ($failureEvent !== null) {
-                $this->recordFailureAfterRollback($failureEvent, $exception, $connectionName);
-            }
-
-            throw $exception;
         } finally {
             $this->transactionContext->end();
         }
+
+        if ($rollbackFailure !== null && $rollbackFailure !== $businessException) {
+            Log::critical('Échec critique du rollback de la transaction Audit contrôlée.', [
+                'connection' => $connectionName,
+                'exception' => $rollbackFailure,
+                'business_exception' => $businessException,
+            ]);
+        }
+
+        if ($failureEvent !== null) {
+            $this->recordFailureAfterRollback($failureEvent, $businessException, $connectionName);
+        }
+
+        throw $businessException;
     }
 
     public function recordFailure(

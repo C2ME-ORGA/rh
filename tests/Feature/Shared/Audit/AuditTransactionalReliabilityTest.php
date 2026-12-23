@@ -11,6 +11,7 @@ use App\Shared\Audit\Enums\AuditFailureReason;
 use App\Shared\Audit\Enums\AuditOutcome;
 use App\Shared\Audit\Exceptions\AuditConfigurationException;
 use App\Shared\Audit\Exceptions\AuditTransactionException;
+use App\Shared\Audit\Support\AuditTransactionContext;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -673,6 +674,95 @@ class AuditTransactionalReliabilityTest extends TestCase
 
         $this->assertDatabaseCount('activity_log', 1);
         $this->assertDatabaseHas('activity_log', ['description' => 'user.created']);
+    }
+
+    public function test_transaction_context_is_closed_after_success_and_every_failure_path(): void
+    {
+        $context = $this->app->make(AuditTransactionContext::class);
+        $this->assertFalse($context->isActive());
+
+        $this->manager()->run(
+            operation: fn (): User => User::factory()->create(),
+            successEvent: fn (User $user): AuditEventData => new AuditEventData(
+                action: 'user.created',
+                actorType: AuditActorType::System,
+                subjectType: User::class,
+                subjectId: (int) $user->getKey(),
+            ),
+        );
+        $this->assertFalse($context->isActive());
+
+        try {
+            $this->manager()->run(
+                operation: function (): never {
+                    User::factory()->create();
+
+                    throw new RuntimeException('Business failure for context closure');
+                },
+                successEvent: fn (): AuditEventData => new AuditEventData(
+                    action: 'user.created',
+                    actorType: AuditActorType::System,
+                ),
+                failureEvent: $this->failureEvent(),
+            );
+        } catch (RuntimeException) {
+            // Expected.
+        }
+        $this->assertFalse($context->isActive());
+
+        $duplicateUuid = (string) Str::uuid();
+        $this->logger()->record(new AuditEventData(
+            action: 'user.created',
+            actorType: AuditActorType::System,
+            eventUuid: $duplicateUuid,
+        ));
+
+        try {
+            $this->manager()->run(
+                operation: fn (): User => User::factory()->create(),
+                successEvent: fn (User $user): AuditEventData => new AuditEventData(
+                    action: 'user.created',
+                    actorType: AuditActorType::System,
+                    subjectType: User::class,
+                    subjectId: (int) $user->getKey(),
+                    eventUuid: $duplicateUuid,
+                ),
+            );
+        } catch (QueryException) {
+            // Expected audit write failure.
+        }
+        $this->assertFalse($context->isActive());
+
+        try {
+            $this->manager()->run(
+                operation: function (): never {
+                    throw new RuntimeException('Business failure with failing failure audit');
+                },
+                successEvent: fn (): AuditEventData => new AuditEventData(
+                    action: 'user.created',
+                    actorType: AuditActorType::System,
+                ),
+                failureEvent: $this->failureEvent(eventUuid: $duplicateUuid),
+            );
+        } catch (RuntimeException) {
+            // Expected.
+        }
+        $this->assertFalse($context->isActive());
+
+        DB::connection()->beginTransaction();
+
+        try {
+            $this->manager()->recordFailure($this->failureEvent());
+        } catch (AuditTransactionException) {
+            // Expected refusal inside an active transaction.
+        } finally {
+            DB::connection()->rollBack();
+        }
+        $this->assertFalse($context->isActive());
+
+        $this->manager()->recordFailure($this->failureEvent());
+        $this->assertFalse($context->isActive());
+        $this->assertSame(0, DB::connection()->transactionLevel());
     }
 
     public function test_failure_event_never_contains_the_business_exception_message(): void

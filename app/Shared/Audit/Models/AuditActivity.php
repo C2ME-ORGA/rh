@@ -2,11 +2,14 @@
 
 namespace App\Shared\Audit\Models;
 
+use App\Models\User;
 use App\Shared\Audit\Models\Builders\AuditActivityBuilder;
 use App\Shared\Audit\Models\Query\AuditQueryBuilder;
-use App\Shared\Audit\Services\SpatieAuditLogger;
+use App\Shared\Audit\Services\AuditWriteScope;
 use Carbon\Carbon;
+use Closure;
 use Illuminate\Database\Eloquent\Attributes\UseEloquentBuilder;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Collection;
 use LogicException;
 use Spatie\Activitylog\Models\Activity;
@@ -27,6 +30,7 @@ use Spatie\Activitylog\Models\Activity;
  * @property Collection<string, mixed>|null $properties
  * @property string $event_uuid
  * @property string $correlation_id
+ * @property-read User|null $causerUser
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
@@ -61,47 +65,36 @@ final class AuditActivity extends Activity
         );
     }
 
+    /**
+     * Relation de lecture dédiée à l'affichage Filament. Elle évite le
+     * chargement morphTo qui échouerait sur un causer_type historique inconnu.
+     *
+     * @return BelongsTo<User, $this>
+     */
+    public function causerUser(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'causer_id');
+    }
+
     public function save(array $options = []): bool
     {
         if ($this->exists) {
             throw new LogicException('Un événement Audit ne peut pas être modifié après création.');
         }
 
-        if (! self::isDirectSpatieLoggerRecordCall()) {
+        $isAuthorized = Closure::bind(
+            static fn (AuditActivity $activity): bool => AuditWriteScope::isSaveAuthorized($activity),
+            null,
+            AuditWriteScope::class,
+        );
+
+        if (! $isAuthorized instanceof Closure || ! $isAuthorized($this)) {
             throw new LogicException(
                 'Un événement Audit ne peut être créé que via App\\Shared\\Audit\\Contracts\\AuditLogger.',
             );
         }
 
         return parent::save($options);
-    }
-
-    /**
-     * L'autorisation d'insertion n'existe que pendant l'appel direct de
-     * SpatieAuditLogger::record() au modèle. Aucun état statique, aucune
-     * fenêtre publique ne peut être ouvert par du code applicatif.
-     */
-    private static function isDirectSpatieLoggerRecordCall(): bool
-    {
-        $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 3);
-
-        return self::frameMatches($trace, 1, self::class, 'save')
-            && self::frameMatches($trace, 2, SpatieAuditLogger::class, 'record');
-    }
-
-    /**
-     * @param  list<array<string, mixed>>  $trace
-     */
-    private static function frameMatches(array $trace, int $index, string $class, string $function): bool
-    {
-        $frame = $trace[$index] ?? null;
-
-        if (! is_array($frame)) {
-            return false;
-        }
-
-        return ($frame['class'] ?? null) === $class
-            && ($frame['function'] ?? null) === $function;
     }
 
     public function delete(): never

@@ -344,9 +344,19 @@ Le **seul** chemin d'écriture autorisé est :
 1. `App\Shared\Audit\Contracts\AuditLogger::record(AuditEventData $event)`
    (implémentation `SpatieAuditLogger`) ;
 2. validation complète de l'événement ;
-3. sauvegarde via `AuditActivity::save()`, autorisée uniquement dans la pile
-   d'appel exacte `SpatieAuditLogger::record()` -> `AuditActivity::save()` ->
+3. ouverture par le logger d'une capacité interne à usage unique
+   (`AuditWriteScope`) limitée à l'instance précise d'`AuditActivity` créée
+   pour l'événement, puis sauvegarde via `AuditActivity::save()` ->
    `AuditActivityBuilder::insertGetId()` -> `AuditQueryBuilder::insertGetId()`.
+
+`AuditWriteScope` n'expose aucune méthode publique sur `AuditActivity`, ses
+builders ou les query builders pour activer l'écriture. Le modèle, le builder
+Eloquent et le query builder vérifient chacun la capacité ; le query builder
+consomme l'autorisation d'insertion une seule fois et le scope est refermé
+dans un `finally`, y compris en cas d'exception. Aucune vérification de pile
+d'appel (`debug_backtrace()`) n'est utilisée. Les classes internes Audit ne
+sont pas accessibles aux domaines, et les tests d'architecture contrôlent que
+`AuditWriteScope` n'est référencé que par les composants internes autorisés.
 
 ### Chemins d'écriture interdits et protections
 
@@ -372,8 +382,8 @@ Le **seul** chemin d'écriture autorisé est :
   `forceCreate`, `update`, `updateFrom`, `upsert`, `touch`, incréments/
   décréments, `delete`, `forceDelete`, `insert`, `insertOrIgnore`,
   `insertUsing`, `insertOrIgnoreUsing`, `insertOrIgnoreReturning`,
-  `updateOrInsert`, `truncate` et `setQuery` ; seul `insertGetId` dans la pile
-  autorisée est permis ;
+  `updateOrInsert`, `truncate` et `setQuery` ; seul `insertGetId` couvert par
+  la capacité interne à usage unique de `AuditWriteScope` est permis ;
 - `AuditActivity::newBaseQueryBuilder()` retourne `AuditQueryBuilder`, qui
   bloque les écritures SQL directes via `getQuery()`/`toBase()` sur
   `AuditActivity` ;
@@ -423,11 +433,10 @@ doit donc pas être présentée comme effective.
   applicatives ; ils relèvent des privilèges SQL et d'une procédure
   d'exploitation contrôlée ;
 - les triggers SQL sont exclus par la décision d'architecture ;
-- `AuditActivity::save()` et les builders Audit utilisent une vérification de
-  pile d'appel (`debug_backtrace()`) pour autoriser l'insertion du logger. Ce
-  mécanisme est volontairement strict mais dépend des noms de méthodes et de
-  l'ordre d'appel de Laravel/Eloquent ; un refactoring des couches d'appel peut
-  le rendre incompatible et devra être couvert par les tests ;
+- la capacité interne `AuditWriteScope` est un mécanisme de protection
+  applicatif en mémoire, limité au processus PHP et aux chemins
+  Eloquent/Query Builder Laravel ; elle ne protège pas un accès SQL/PDO direct
+  ni une altération du processus ou du code interne Audit ;
 - les méthodes de `AuditGuardedQueryBuilder` reprennent les signatures des
   builders Laravel 13.48.0 et Spatie Activitylog 5.1.8 installés. Une future
   version du framework introduisant une nouvelle méthode d'écriture DML devra
@@ -502,7 +511,8 @@ n'affiche que les données nécessaires :
 - Date et heure (`created_at`) ;
 - Action (`description`) ;
 - Type d'acteur (`properties.actor_type`) ;
-- Acteur (utilisateur `User` associé au `causer`, ou représentation adaptée) ;
+- Acteur (utilisateur `User` résolu uniquement lorsque les champs sont
+  cohérents, ou représentation adaptée) ;
 - Type de ressource (`subject_type`) ;
 - Identifiant ressource (`subject_id`) ;
 - Résultat (`properties.outcome`) ;
@@ -511,14 +521,42 @@ n'affiche que les données nécessaires :
 - Correlation ID (`correlation_id`) ;
 - Event UUID (`event_uuid`).
 
-La relation polymorphique `causer` est chargée en une requête via
-`with('causer')` afin d'éviter les requêtes N+1. Lorsque l'acteur est un
-utilisateur existant, seul son nom et son identifiant technique sont affichés
-à partir du modèle `User` ; aucune donnée personnelle n'est dupliquée dans la
-table Audit. Les acteurs `system` et `anonymous` sont affichés respectivement
-comme « Système » et « Anonyme », et un utilisateur supprimé ou introuvable
-comme « Utilisateur #id (introuvable) ». Les ressources sont affichées
-uniquement par type et identifiant technique.
+La relation de lecture `causerUser` (`belongsTo` vers `User` sur `causer_id`)
+est chargée en une requête via `with('causerUser')` afin d'éviter les requêtes
+N+1 sans résoudre le `morphTo` `causer`, qui échouerait sur un `causer_type`
+historique inconnu. Lorsque l'acteur est un utilisateur existant, seul son nom
+et son identifiant technique sont affichés à partir du modèle `User` ; aucune
+donnée personnelle n'est dupliquée dans la table Audit. Les acteurs `system` et
+`anonymous` sont affichés respectivement comme « Système » et « Anonyme », et
+un utilisateur supprimé ou introuvable comme « Utilisateur #id (introuvable) ».
+Les ressources sont affichées uniquement par type et identifiant technique.
+
+### Cohérence de l'identité de l'acteur
+
+Pour les nouveaux événements, `SpatieAuditLogger` garantit la cohérence des
+trois informations :
+
+- `properties.actor_type` définit la catégorie (`user`, `system` ou
+  `anonymous`) ;
+- pour `user`, `causer_id` porte l'identifiant utilisateur et `causer_type`
+  porte la valeur canonique `(new User)->getMorphClass()` (par défaut
+  `App\Models\User`, ou l'alias configuré dans une éventuelle morph map) ;
+- pour `system` et `anonymous`, `causer_type` et `causer_id` sont toujours
+  `null`.
+
+L'affichage Filament applique la même source de vérité pour les données
+historiques ou corrompues :
+
+- `properties.actor_type` pilote le type d'acteur affiché ;
+- un utilisateur n'est résolu et affiché que si `actor_type = user`,
+  `causer_id` est positif et `causer_type` correspond à la valeur canonique de
+  `User` ; sinon l'affichage est sécurisé en « Utilisateur #id (type
+  incohérent) », « Utilisateur (identité incomplète) » ou « Utilisateur #id
+  (introuvable) » ;
+- pour `system` et `anonymous`, aucune identité utilisateur n'est affichée même
+  si des colonnes `causer_*` historiques incohérentes sont présentes ;
+- un `actor_type` absent ou inconnu affiche « Non renseigné » sans résoudre
+  d'utilisateur.
 
 ### Filtres
 
@@ -528,10 +566,11 @@ Tous les filtres s'exécutent en base de données et peuvent être combinés :
   `DISTINCT` sur `description`, sans chargement des événements) ;
 - **Type d'acteur** : `user`, `system`, `anonymous` via
   `properties->actor_type` ;
-- **Acteur** : sélection d'un utilisateur existant, filtrée sur
-  `causer_type = (new User)->getMorphClass()` (valeur canonique, par défaut
-  `App\Models\User`) et `causer_id` afin d'éviter les collisions avec un autre
-  type morph utilisant le même identifiant ;
+- **Acteur** : sélection d'un utilisateur existant, filtrée simultanément sur
+  `properties->actor_type = user`, `causer_type = (new User)->getMorphClass()`
+  (valeur canonique, par défaut `App\Models\User`) et `causer_id` afin
+  d'éviter les collisions avec un autre type morph ou un événement historique
+  `system`/`anonymous` utilisant le même identifiant ;
 - **Période** : date de début et date de fin inclusives sur `created_at` ;
 - **Résultat** : `success` ou `failure` via `properties->outcome` ;
 - **Correlation ID** : recherche exacte sur `correlation_id`.
@@ -584,7 +623,10 @@ précédemment reste applicable. La POC MariaDB `SQL SECURITY DEFINER` reste
 - les filtres JSON (`properties->...`) reposent sur le support JSON du moteur
   (SQLite en tests, MariaDB/MySQL en cible) ;
 - les acteurs supprimés ne peuvent pas être identifiés par leur nom : seul
-  l'identifiant technique est conservé dans l'événement ;
+  l'identifiant technique est conservé dans l'événement ; les événements
+  historiques incohérents entre `actor_type`, `causer_type` et `causer_id`
+  sont affichés avec une représentation sécurisée et exclus des filtres
+  incompatibles ;
 - la ressource ne remplace pas une procédure SQL de protection des écritures
   brutes et ne prétend pas protéger contre un accès PDO/SQL direct.
 

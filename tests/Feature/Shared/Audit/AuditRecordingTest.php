@@ -115,7 +115,7 @@ class AuditRecordingTest extends TestCase
     public function test_all_actor_types_are_persisted_with_expected_causer_shape(): void
     {
         $actors = [
-            'user' => [AuditActorType::User, 9, 'App\\Models\\User', 9],
+            'user' => [AuditActorType::User, 9, (new User)->getMorphClass(), 9],
             'system' => [AuditActorType::System, null, null, null],
             'anonymous' => [AuditActorType::Anonymous, null, null, null],
         ];

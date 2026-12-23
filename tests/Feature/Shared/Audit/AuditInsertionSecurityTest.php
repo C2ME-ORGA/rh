@@ -7,6 +7,8 @@ use App\Shared\Audit\Data\AuditEventData;
 use App\Shared\Audit\Enums\AuditActorType;
 use App\Shared\Audit\Exceptions\AuditConfigurationException;
 use App\Shared\Audit\Models\AuditActivity;
+use App\Shared\Audit\Models\Builders\AuditActivityBuilder;
+use App\Shared\Audit\Models\Query\AuditQueryBuilder;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -74,6 +76,31 @@ class AuditInsertionSecurityTest extends TestCase
         $this->assertInstanceOf(\BadMethodCallException::class, $error);
         $this->assertStringContainsString('createThroughAuditLogger', $error->getMessage());
         $this->assertDatabaseCount('activity_log', 0);
+    }
+
+    public function test_no_public_insertion_authorization_method_is_exposed_on_audit_write_classes(): void
+    {
+        $forbiddenMethods = [
+            'authorizeInsertion',
+            'createThroughAuditLogger',
+            'isInsertionAuthorized',
+            'withAuthorizedInsertion',
+            'allowInsert',
+            'enableInsertion',
+        ];
+
+        foreach ([
+            AuditActivity::class,
+            AuditActivityBuilder::class,
+            AuditQueryBuilder::class,
+        ] as $class) {
+            foreach ($forbiddenMethods as $method) {
+                $this->assertFalse(
+                    method_exists($class, $method),
+                    "La méthode publique {$class}::{$method} ne doit pas exister.",
+                );
+            }
+        }
     }
 
     public function test_direct_eloquent_creation_remains_refused(): void
