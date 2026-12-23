@@ -3,6 +3,7 @@
 namespace App\Shared\Audit\Models;
 
 use App\Shared\Audit\Models\Builders\AuditActivityBuilder;
+use App\Shared\Audit\Models\Query\AuditQueryBuilder;
 use App\Shared\Audit\Services\SpatieAuditLogger;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Attributes\UseEloquentBuilder;
@@ -42,6 +43,22 @@ final class AuditActivity extends Activity
             'event_uuid' => 'string',
             'correlation_id' => 'string',
         ];
+    }
+
+    /**
+     * Le query builder de base refuse toute écriture SQL directe, y compris
+     * via getQuery()/toBase(). Seule l'insertion initiée par le logger Audit
+     * est autorisée.
+     */
+    protected function newBaseQueryBuilder()
+    {
+        $connection = $this->getConnection();
+
+        return new AuditQueryBuilder(
+            $connection,
+            $connection->getQueryGrammar(),
+            $connection->getPostProcessor(),
+        );
     }
 
     public function save(array $options = []): bool

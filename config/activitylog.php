@@ -1,8 +1,8 @@
 <?php
 
 use App\Shared\Audit\Actions\DisabledActivityLogCleanupAction;
+use App\Shared\Audit\Actions\DisabledLogActivityAction;
 use App\Shared\Audit\Models\AuditActivity;
-use Spatie\Activitylog\Actions\LogActivityAction;
 
 return [
 
@@ -60,7 +60,7 @@ return [
      * are logged and cleaned. Your custom classes must extend the originals.
      */
     'actions' => [
-        'log_activity' => LogActivityAction::class,
+        'log_activity' => DisabledLogActivityAction::class,
         'clean_log' => DisabledActivityLogCleanupAction::class,
     ],
 ];

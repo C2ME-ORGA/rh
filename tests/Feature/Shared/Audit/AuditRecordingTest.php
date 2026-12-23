@@ -49,7 +49,8 @@ class AuditRecordingTest extends TestCase
             occurredAt: $occurredAt,
             properties: [
                 'source' => 'api',
-                'attempt' => 1,
+                'operation' => 'create',
+                'document_type' => 'employee',
             ],
         ));
 
@@ -79,7 +80,8 @@ class AuditRecordingTest extends TestCase
             'failure_reason' => null,
             'ip_address' => '192.0.2.10',
             'source' => 'api',
-            'attempt' => 1,
+            'operation' => 'create',
+            'document_type' => 'employee',
         ], $properties);
     }
 
@@ -309,6 +311,37 @@ class AuditRecordingTest extends TestCase
         $this->assertStringNotContainsString('secret', $properties);
         $this->assertStringNotContainsString('old', $properties);
         $this->assertStringNotContainsString('new', $properties);
+    }
+
+    public function test_invalid_metadata_aborts_event_construction_and_persistence(): void
+    {
+        $invalidPayloads = [
+            'clé inconnue' => ['custom_key' => 'value'],
+            'clé réservée' => ['outcome' => 'success'],
+            'donnée sensible en clé' => ['password' => 'secret'],
+            'donnée sensible en valeur' => ['source' => 'password=secret'],
+            'structure imbriquée' => ['source' => ['nested' => true]],
+            'valeur non finie' => ['source' => NAN],
+            'caractère de contrôle' => ['source' => "line\nbreak"],
+            'utf8 invalide' => ['source' => "\xB1\x31"],
+            'valeur trop longue' => ['source' => str_repeat('a', 256)],
+        ];
+
+        foreach ($invalidPayloads as $label => $properties) {
+            try {
+                $this->logger()->record(new AuditEventData(
+                    action: 'user.created',
+                    actorType: AuditActorType::System,
+                    properties: $properties,
+                ));
+
+                $this->fail("La métadonnée invalide ({$label}) doit empêcher l’écriture.");
+            } catch (\InvalidArgumentException $exception) {
+                $this->assertNotSame('', $exception->getMessage());
+            }
+        }
+
+        $this->assertDatabaseCount('activity_log', 0);
     }
 
     public function test_write_failure_propagates_and_does_not_persist_partial_record(): void

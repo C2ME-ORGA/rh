@@ -11,11 +11,24 @@ final class AuditMetadata
 
     private const int MAX_KEY_LENGTH = 100;
 
-    private const int MAX_STRING_LENGTH = 255;
+    private const int MAX_STRING_LENGTH = 255; // octets mesurés par strlen()
 
     public const int MAX_PROPERTIES = 20;
 
     public const int MAX_TOTAL_SIZE = 2048;
+
+    /**
+     * Liste blanche stricte et centralisée des métadonnées Audit autorisées.
+     * Toute nouvelle clé exige une modification explicite du domaine Audit et
+     * une mise à jour de docs/audit.md.
+     *
+     * @var list<string>
+     */
+    public const array ALLOWED_KEYS = [
+        'source',
+        'operation',
+        'document_type',
+    ];
 
     /**
      * Keys written by the audit logger or representing normalized event
@@ -49,7 +62,7 @@ final class AuditMetadata
 
     /**
      * Fragments rejected to prevent accidental persistence of sensitive data
-     * or old/new resource values in free-form metadata.
+     * or old/new resource values in free-form metadata keys.
      *
      * @var list<string>
      */
@@ -112,6 +125,26 @@ final class AuditMetadata
     ];
 
     /**
+     * Motifs de valeurs manifestement sensibles. Refusés même sur une clé
+     * autorisée afin qu'aucune donnée métier confidentielle ne fuie dans le
+     * journal Audit.
+     *
+     * @var list<string>
+     */
+    private const array FORBIDDEN_VALUE_PATTERNS = [
+        '/\b(?:password|passwd|pwd|secret|token|api[_-]?key|bearer|authorization|mot_de_passe)\b\s*[:=]/i',
+        '/\bBearer\s+[A-Za-z0-9\-._~+\/]+=*/i',
+        '/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b/',
+        '/\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/',
+        '/\b(?:\d[ -]*?){13,19}\b/',
+        '/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i',
+        '/-----BEGIN [A-Z ]*PRIVATE KEY-----/',
+    ];
+
+    /**
+     * Valide strictement les métadonnées et refuse explicitement toute clé ou
+     * valeur non conforme. Aucune suppression silencieuse n'est effectuée.
+     *
      * @param  array<mixed>  $properties
      * @return array<string, scalar|null>
      */
@@ -151,6 +184,10 @@ final class AuditMetadata
             throw new InvalidArgumentException("La clé de métadonnée Audit {$key} est réservée.");
         }
 
+        if (in_array($key, self::ALLOWED_KEYS, true)) {
+            return;
+        }
+
         foreach (self::FORBIDDEN_KEY_FRAGMENTS as $fragment) {
             if (str_contains($key, $fragment)) {
                 throw new InvalidArgumentException(
@@ -158,6 +195,11 @@ final class AuditMetadata
                 );
             }
         }
+
+        throw new InvalidArgumentException(
+            "La clé de métadonnée Audit {$key} n'est pas autorisée. Clés autorisées : "
+            .implode(', ', self::ALLOWED_KEYS).'.',
+        );
     }
 
     private static function assertAllowedValue(string $key, mixed $value): void
@@ -184,14 +226,31 @@ final class AuditMetadata
 
         if (strlen($value) > self::MAX_STRING_LENGTH) {
             throw new InvalidArgumentException(
-                "La métadonnée Audit {$key} dépasse la longueur autorisée de ".self::MAX_STRING_LENGTH.' caractères.',
+                "La métadonnée Audit {$key} dépasse la longueur autorisée de ".self::MAX_STRING_LENGTH.' octets.',
             );
         }
 
-        if (preg_match('/[\x00-\x1F\x7F]/', $value) === 1) {
+        if (preg_match('//u', $value) !== 1) {
+            throw new InvalidArgumentException(
+                "La métadonnée Audit {$key} doit être une chaîne UTF-8 valide encodable en JSON.",
+            );
+        }
+
+        if (
+            preg_match('/[\x00-\x1F\x7F]/', $value) === 1
+            || preg_match('/[\p{Cc}\p{Cf}]/u', $value) === 1
+        ) {
             throw new InvalidArgumentException(
                 "La métadonnée Audit {$key} contient des caractères de contrôle interdits.",
             );
+        }
+
+        foreach (self::FORBIDDEN_VALUE_PATTERNS as $pattern) {
+            if (preg_match($pattern, $value) === 1) {
+                throw new InvalidArgumentException(
+                    "La métadonnée Audit {$key} semble contenir une donnée sensible interdite.",
+                );
+            }
         }
     }
 

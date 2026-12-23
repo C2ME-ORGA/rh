@@ -4,7 +4,6 @@ namespace App\Shared\Audit\Models\Builders;
 
 use App\Shared\Audit\Models\AuditActivity;
 use App\Shared\Audit\Services\SpatieAuditLogger;
-use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use LogicException;
@@ -14,6 +13,17 @@ use LogicException;
  */
 final class AuditActivityBuilder extends Builder
 {
+    /**
+     * Empêche de remplacer le query builder restreint par un builder SQL non
+     * protégé.
+     *
+     * @param  mixed  $query
+     */
+    public function setQuery($query): never
+    {
+        $this->deny('setQuery');
+    }
+
     /**
      * @param  array<string, mixed>  $attributes
      */
@@ -55,6 +65,14 @@ final class AuditActivityBuilder extends Builder
     }
 
     /**
+     * @param  array<string, mixed>  $values
+     */
+    public function updateFrom(array $values): never
+    {
+        $this->deny('updateFrom');
+    }
+
+    /**
      * @param  array<int|string, mixed>  $values
      * @param  array<int, string>|string  $uniqueBy
      * @param  array<int, string>|null  $update
@@ -73,7 +91,7 @@ final class AuditActivityBuilder extends Builder
     }
 
     /**
-     * @param  string|Expression  $column
+     * @param  string|mixed  $column
      * @param  array<string, mixed>  $extra
      */
     public function increment($column, $amount = 1, array $extra = []): never
@@ -82,7 +100,7 @@ final class AuditActivityBuilder extends Builder
     }
 
     /**
-     * @param  string|Expression  $column
+     * @param  string|mixed  $column
      * @param  array<string, mixed>  $extra
      */
     public function decrement($column, $amount = 1, array $extra = []): never
@@ -179,10 +197,41 @@ final class AuditActivityBuilder extends Builder
     }
 
     /**
-     * @param  array<string, mixed>  $attributes
-     * @param  array<string, mixed>  $values
+     * @param  array<int, string>  $columns
+     * @param  mixed  $query
      */
-    public function updateOrInsert(array $attributes, array $values = []): never
+    public function insertUsing(array $columns, $query): never
+    {
+        $this->deny('insertUsing');
+    }
+
+    /**
+     * @param  array<int, string>  $columns
+     * @param  mixed  $query
+     */
+    public function insertOrIgnoreUsing(array $columns, $query): never
+    {
+        $this->deny('insertOrIgnoreUsing');
+    }
+
+    /**
+     * @param  array<string, mixed>  $values
+     * @param  array<int, string>  $returning
+     * @param  array<int, string>|string|null  $uniqueBy
+     */
+    public function insertOrIgnoreReturning(
+        array $values,
+        array $returning = ['*'],
+        array|string|null $uniqueBy = null,
+    ): never {
+        $this->deny('insertOrIgnoreReturning');
+    }
+
+    /**
+     * @param  array<string, mixed>  $attributes
+     * @param  array<string, mixed>|callable  $values
+     */
+    public function updateOrInsert(array $attributes, array|callable $values = []): never
     {
         $this->deny('updateOrInsert');
     }

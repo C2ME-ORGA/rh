@@ -2,10 +2,12 @@
 
 namespace Tests\Feature\Shared\Audit;
 
+use App\Shared\Audit\Contracts\AuditLogger;
+use App\Shared\Audit\Data\AuditEventData;
+use App\Shared\Audit\Enums\AuditActorType;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Illuminate\Support\Str;
 use LogicException;
 use Tests\TestCase;
 
@@ -45,16 +47,10 @@ class AuditMigrationTest extends TestCase
             'updated_at',
         ]));
 
-        $now = now();
-
-        DB::connection('sqlite')->table('activity_log')->insert([
-            'event_uuid' => (string) Str::uuid(),
-            'log_name' => 'audit',
-            'description' => 'user.created',
-            'correlation_id' => (string) Str::uuid(),
-            'created_at' => $now,
-            'updated_at' => $now,
-        ]);
+        $this->app->make(AuditLogger::class)->record(new AuditEventData(
+            action: 'user.created',
+            actorType: AuditActorType::System,
+        ));
 
         $exception = null;
 

@@ -7,6 +7,7 @@ use App\Shared\Audit\Enums\AuditActorType;
 use App\Shared\Audit\Enums\AuditFailureReason;
 use App\Shared\Audit\Enums\AuditOutcome;
 use App\Shared\Audit\Support\AuditUuid;
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -72,17 +73,56 @@ class AuditEventDataTest extends TestCase
             'action sans domaine' => [['action' => 'created', 'actorType' => AuditActorType::System]],
             'action majuscule' => [['action' => 'User.created', 'actorType' => AuditActorType::System]],
             'action vide' => [['action' => '', 'actorType' => AuditActorType::System]],
+            'action trop longue' => [['action' => 'user.'.str_repeat('a', 150), 'actorType' => AuditActorType::System]],
             'acteur utilisateur sans identifiant' => [
                 ['action' => 'user.created', 'actorType' => AuditActorType::User],
             ],
+            'acteur utilisateur avec identifiant nul' => [
+                ['action' => 'user.created', 'actorType' => AuditActorType::User, 'actorId' => 0],
+            ],
             'acteur système avec identifiant' => [
                 ['action' => 'user.created', 'actorType' => AuditActorType::System, 'actorId' => 5],
+            ],
+            'acteur anonyme avec identifiant' => [
+                ['action' => 'user.created', 'actorType' => AuditActorType::Anonymous, 'actorId' => 5],
             ],
             'sujet sans identifiant' => [
                 ['action' => 'user.created', 'actorType' => AuditActorType::System, 'subjectType' => 'employee'],
             ],
             'identifiant sans sujet' => [
                 ['action' => 'user.created', 'actorType' => AuditActorType::System, 'subjectId' => 12],
+            ],
+            'sujet vide' => [
+                [
+                    'action' => 'user.created',
+                    'actorType' => AuditActorType::System,
+                    'subjectType' => '',
+                    'subjectId' => 12,
+                ],
+            ],
+            'sujet invalide' => [
+                [
+                    'action' => 'user.created',
+                    'actorType' => AuditActorType::System,
+                    'subjectType' => 'employee type',
+                    'subjectId' => 12,
+                ],
+            ],
+            'sujet contrôle' => [
+                [
+                    'action' => 'user.created',
+                    'actorType' => AuditActorType::System,
+                    'subjectType' => "employee\n",
+                    'subjectId' => 12,
+                ],
+            ],
+            'identifiant sujet nul ou négatif' => [
+                [
+                    'action' => 'user.created',
+                    'actorType' => AuditActorType::System,
+                    'subjectType' => 'employee',
+                    'subjectId' => 0,
+                ],
             ],
             'échec sans motif' => [
                 ['action' => 'user.created', 'actorType' => AuditActorType::System, 'outcome' => AuditOutcome::Failure],
@@ -104,14 +144,24 @@ class AuditEventDataTest extends TestCase
             'event uuid non uuid' => [
                 ['action' => 'user.created', 'actorType' => AuditActorType::System, 'eventUuid' => 'abc'],
             ],
+            'date future' => [
+                [
+                    'action' => 'user.created',
+                    'actorType' => AuditActorType::System,
+                    'occurredAt' => CarbonImmutable::now()->addMinute(),
+                ],
+            ],
             'métadonnée imbriquée' => [
-                ['action' => 'user.created', 'actorType' => AuditActorType::System, 'properties' => ['context' => ['a' => 1]]],
+                ['action' => 'user.created', 'actorType' => AuditActorType::System, 'properties' => ['source' => ['a' => 1]]],
             ],
             'métadonnée objet' => [
-                ['action' => 'user.created', 'actorType' => AuditActorType::System, 'properties' => ['context' => new \stdClass]],
+                ['action' => 'user.created', 'actorType' => AuditActorType::System, 'properties' => ['source' => new \stdClass]],
             ],
             'métadonnée clé numérique' => [
                 ['action' => 'user.created', 'actorType' => AuditActorType::System, 'properties' => [0 => 'value']],
+            ],
+            'métadonnée clé inconnue' => [
+                ['action' => 'user.created', 'actorType' => AuditActorType::System, 'properties' => ['custom_key' => 'value']],
             ],
         ];
     }
@@ -143,6 +193,7 @@ class AuditEventDataTest extends TestCase
             'contenu document' => ['document_content'],
             'clé réservée' => ['outcome'],
             'clé invalide' => ['Invalid Key'],
+            'clé hors liste blanche' => ['custom'],
         ];
     }
 
@@ -165,7 +216,7 @@ class AuditEventDataTest extends TestCase
                 new AuditEventData(
                     action: 'user.created',
                     actorType: AuditActorType::System,
-                    properties: ['note' => $value],
+                    properties: ['source' => $value],
                 );
 
                 $this->fail('Une métadonnée non sûre doit être refusée.');
@@ -186,19 +237,28 @@ class AuditEventDataTest extends TestCase
             ipAddress: '192.0.2.10',
             properties: [
                 'source' => 'api',
-                'attempt' => 2,
-                'cached' => false,
-                'ratio' => 1.5,
-                'detail' => null,
+                'operation' => 'read',
+                'document_type' => 'contract',
             ],
         );
 
         $this->assertSame([
             'source' => 'api',
-            'attempt' => 2,
-            'cached' => false,
-            'ratio' => 1.5,
-            'detail' => null,
+            'operation' => 'read',
+            'document_type' => 'contract',
         ], $event->properties);
+    }
+
+    public function test_scalar_types_are_accepted_for_whitelisted_keys(): void
+    {
+        foreach ([null, true, false, 42, 1.5, 'safe'] as $value) {
+            $event = new AuditEventData(
+                action: 'user.created',
+                actorType: AuditActorType::System,
+                properties: ['source' => $value],
+            );
+
+            $this->assertSame(['source' => $value], $event->properties);
+        }
     }
 }

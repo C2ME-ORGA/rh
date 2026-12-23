@@ -59,6 +59,10 @@ class AuditImmutabilityTest extends TestCase
 
         $fresh = AuditActivity::query()->findOrFail($activity->getKey());
         $this->assertMutationRejected(fn () => $fresh->update(['description' => 'user.modified']));
+        $this->assertMutationRejected(fn () => $fresh->updateQuietly(['description' => 'user.modified']));
+        $this->assertMutationRejected(fn () => $fresh->updateOrFail(['description' => 'user.modified']));
+        $this->assertMutationRejected(fn () => $fresh->saveQuietly());
+        $this->assertMutationRejected(fn () => $fresh->saveOrFail());
 
         $this->assertMutationRejected(fn () => $fresh->touch());
 
@@ -95,6 +99,42 @@ class AuditImmutabilityTest extends TestCase
         $this->assertMutationRejected(fn () => AuditActivity::query()->insert([
             ['event_uuid' => (string) Str::uuid()],
         ]));
+        $this->assertMutationRejected(fn () => AuditActivity::query()->insertOrIgnore([
+            ['event_uuid' => (string) Str::uuid()],
+        ]));
+        $this->assertMutationRejected(fn () => AuditActivity::query()->insertUsing(
+            ['event_uuid'],
+            AuditActivity::query()->select('event_uuid'),
+        ));
+        $this->assertMutationRejected(fn () => AuditActivity::query()->insertOrIgnoreUsing(
+            ['event_uuid'],
+            AuditActivity::query()->select('event_uuid'),
+        ));
+        $this->assertMutationRejected(fn () => AuditActivity::query()->insertOrIgnoreReturning([
+            'event_uuid' => (string) Str::uuid(),
+        ]));
+        $this->assertMutationRejected(fn () => AuditActivity::query()->updateFrom([
+            'description' => 'mass.updated',
+        ]));
+        $this->assertMutationRejected(fn () => AuditActivity::query()->updateOrInsert(
+            ['event_uuid' => (string) Str::uuid()],
+            ['description' => 'mass.updated'],
+        ));
+        $this->assertMutationRejected(fn () => AuditActivity::query()->toBase()->update([
+            'description' => 'base.updated',
+        ]));
+        $this->assertMutationRejected(fn () => AuditActivity::query()->toBase()->delete());
+        $this->assertMutationRejected(fn () => AuditActivity::query()->toBase()->insert([
+            ['event_uuid' => (string) Str::uuid()],
+        ]));
+        $this->assertMutationRejected(fn () => AuditActivity::query()->getQuery()->update([
+            'description' => 'query.updated',
+        ]));
+        $this->assertMutationRejected(fn () => AuditActivity::query()->getQuery()->delete());
+        $this->assertMutationRejected(fn () => AuditActivity::query()->getQuery()->insertGetId([
+            'event_uuid' => (string) Str::uuid(),
+        ]));
+        $this->assertMutationRejected(fn () => AuditActivity::query()->getQuery()->truncate());
         $this->assertMutationRejected(fn () => AuditActivity::destroy($activity->getKey()));
         $this->assertMutationRejected(fn () => AuditActivity::forceDestroy($activity->getKey()));
 
@@ -121,6 +161,18 @@ class AuditImmutabilityTest extends TestCase
         $this->assertMutationRejected(fn () => AuditActivity::query()->insertOrIgnore([$attributes]));
 
         $this->assertDatabaseCount('activity_log', 0);
+    }
+
+    public function test_builder_cannot_be_repointed_to_an_unprotected_query_builder(): void
+    {
+        $activity = $this->recordEvent();
+        $query = AuditActivity::query();
+
+        $this->assertMutationRejected(fn () => $query->setQuery(
+            DB::table('activity_log'),
+        ));
+
+        $this->assertOriginalEventIsIntact();
     }
 
     public function test_audit_logger_remains_the_only_supported_insertion_path(): void

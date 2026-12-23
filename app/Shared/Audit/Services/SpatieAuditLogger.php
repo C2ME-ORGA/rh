@@ -7,7 +7,11 @@ use App\Shared\Audit\Contracts\AuditLogger;
 use App\Shared\Audit\Data\AuditEventData;
 use App\Shared\Audit\Enums\AuditActorType;
 use App\Shared\Audit\Models\AuditActivity;
+use App\Shared\Audit\Support\AuditConfigurationGuard;
+use App\Shared\Audit\Support\AuditConnectionGuard;
 use App\Shared\Audit\Support\AuditContext;
+use App\Shared\Audit\Support\AuditEventValidator;
+use App\Shared\Audit\Support\AuditUuid;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 
@@ -15,13 +19,27 @@ final class SpatieAuditLogger implements AuditLogger
 {
     public const string LOG_NAME = 'audit';
 
+    private readonly AuditConfigurationGuard $configuration;
+
+    private readonly AuditConnectionGuard $connections;
+
     public function __construct(
         private readonly AuditContext $context,
-    ) {}
+        ?AuditConfigurationGuard $configuration = null,
+        ?AuditConnectionGuard $connections = null,
+    ) {
+        $this->configuration = $configuration ?? app(AuditConfigurationGuard::class);
+        $this->connections = $connections ?? app(AuditConnectionGuard::class);
+    }
 
     public function record(AuditEventData $event): void
     {
+        AuditEventValidator::assertValid($event);
+        $this->configuration->assertSafe();
+        $this->connections->assertNoConflictingActiveTransactions();
+
         $correlationId = $event->correlationId ?? $this->context->resolve();
+        AuditUuid::assertValid($correlationId, 'correlationId');
 
         $properties = [
             'actor_type' => $event->actorType->value,

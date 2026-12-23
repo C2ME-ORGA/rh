@@ -5,11 +5,16 @@ namespace Tests\Feature\Shared\Audit;
 use App\Shared\Audit\Contracts\AuditLogger;
 use App\Shared\Audit\Data\AuditEventData;
 use App\Shared\Audit\Enums\AuditActorType;
+use App\Shared\Audit\Exceptions\AuditConfigurationException;
 use App\Shared\Audit\Models\AuditActivity;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use LogicException;
+use Spatie\Activitylog\Actions\CleanActivityLogAction;
+use Spatie\Activitylog\Actions\LogActivityAction;
+use Spatie\Activitylog\Models\Activity;
 use Tests\TestCase;
 
 class AuditInsertionSecurityTest extends TestCase
@@ -170,5 +175,128 @@ class AuditInsertionSecurityTest extends TestCase
         ));
 
         $this->assertDatabaseCount('activity_log', 2);
+    }
+
+    public function test_spatie_activity_model_cannot_create_an_event_directly(): void
+    {
+        $attributes = $this->validActivityAttributes();
+
+        try {
+            Activity::create($attributes);
+
+            $this->fail('Le modèle Spatie Activity natif doit être bloqué en écriture.');
+        } catch (LogicException $exception) {
+            $this->assertStringContainsString('Spatie', $exception->getMessage());
+        }
+
+        $this->assertDatabaseCount('activity_log', 0);
+    }
+
+    public function test_spatie_activity_query_builder_insert_update_and_delete_are_refused_without_side_effect(): void
+    {
+        $attributes = $this->validActivityAttributes();
+
+        $this->assertInsertionRejected(fn () => Activity::query()->insert([$attributes]));
+        $this->assertInsertionRejected(fn () => Activity::query()->toBase()->insert([$attributes]));
+        $this->assertInsertionRejected(fn () => Activity::query()->getQuery()->insert([$attributes]));
+        $this->assertInsertionRejected(fn () => Activity::query()->insertGetId($attributes));
+        $this->assertInsertionRejected(fn () => DB::table('activity_log')->insert([$attributes]));
+        $this->assertDatabaseCount('activity_log', 0);
+
+        $this->logger()->record(new AuditEventData(
+            action: 'user.created',
+            actorType: AuditActorType::System,
+        ));
+
+        $this->assertDatabaseCount('activity_log', 1);
+
+        $this->assertInsertionRejected(fn () => Activity::query()->update(['description' => 'user.tampered']));
+        $this->assertInsertionRejected(fn () => Activity::query()->toBase()->update(['description' => 'base.tampered']));
+        $this->assertInsertionRejected(fn () => Activity::query()->getQuery()->update(['description' => 'query.tampered']));
+        $this->assertInsertionRejected(fn () => Activity::query()->delete());
+        $this->assertInsertionRejected(fn () => Activity::query()->toBase()->delete());
+        $this->assertInsertionRejected(fn () => Activity::query()->getQuery()->delete());
+        $this->assertInsertionRejected(fn () => Activity::query()->truncate());
+        $this->assertInsertionRejected(fn () => DB::table('activity_log')->update(['description' => 'table.tampered']));
+        $this->assertInsertionRejected(fn () => DB::table('activity_log')->delete());
+
+        $this->assertDatabaseCount('activity_log', 1);
+        $this->assertDatabaseHas('activity_log', [
+            'description' => 'user.created',
+            'log_name' => 'audit',
+        ]);
+    }
+
+    public function test_spatie_activity_model_instance_cannot_be_updated_or_deleted(): void
+    {
+        $this->logger()->record(new AuditEventData(
+            action: 'user.created',
+            actorType: AuditActorType::System,
+        ));
+
+        $baseModel = Activity::query()->firstOrFail();
+        $baseModel->description = 'user.tampered';
+
+        try {
+            $baseModel->save();
+
+            $this->fail('Le modèle Spatie natif ne doit pas pouvoir modifier un événement.');
+        } catch (LogicException $exception) {
+            $this->assertStringContainsString('Spatie', $exception->getMessage());
+        }
+
+        try {
+            $baseModel->delete();
+
+            $this->fail('Le modèle Spatie natif ne doit pas pouvoir supprimer un événement.');
+        } catch (LogicException $exception) {
+            $this->assertStringContainsString('Spatie', $exception->getMessage());
+        }
+
+        $this->assertDatabaseCount('activity_log', 1);
+        $this->assertDatabaseHas('activity_log', ['description' => 'user.created']);
+    }
+
+    public function test_spatie_activity_helper_cannot_log_an_event(): void
+    {
+        try {
+            activity()->log('user.created');
+
+            $this->fail('Le helper activity() de Spatie ne doit pas pouvoir écrire.');
+        } catch (LogicException $exception) {
+            $this->assertStringContainsString('désactivée', $exception->getMessage());
+        }
+
+        $this->assertDatabaseCount('activity_log', 0);
+    }
+
+    public function test_dangerous_activitylog_configurations_are_refused(): void
+    {
+        $dangerousConfigurations = [
+            'modèle Spatie natif' => ['activitylog.activity_model', Activity::class],
+            'buffer activé' => ['activitylog.buffer.enabled', true],
+            'action log_activity native' => ['activitylog.actions.log_activity', LogActivityAction::class],
+            'action clean_log native' => ['activitylog.actions.clean_log', CleanActivityLogAction::class],
+        ];
+
+        foreach ($dangerousConfigurations as $label => [$key, $value]) {
+            $previous = config($key);
+            config()->set($key, $value);
+
+            try {
+                $this->logger()->record(new AuditEventData(
+                    action: 'user.created',
+                    actorType: AuditActorType::System,
+                ));
+
+                $this->fail("La configuration dangereuse ({$label}) doit être refusée.");
+            } catch (AuditConfigurationException $exception) {
+                $this->assertStringContainsString('Configuration Audit dangereuse', $exception->getMessage());
+            } finally {
+                config()->set($key, $previous);
+            }
+        }
+
+        $this->assertDatabaseCount('activity_log', 0);
     }
 }

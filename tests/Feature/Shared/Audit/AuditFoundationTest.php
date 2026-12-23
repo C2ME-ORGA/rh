@@ -3,6 +3,7 @@
 namespace Tests\Feature\Shared\Audit;
 
 use App\Shared\Audit\Actions\DisabledActivityLogCleanupAction;
+use App\Shared\Audit\Actions\DisabledLogActivityAction;
 use App\Shared\Audit\Contracts\AuditLogger;
 use App\Shared\Audit\Data\AuditEventData;
 use App\Shared\Audit\Enums\AuditActorType;
@@ -60,6 +61,10 @@ class AuditFoundationTest extends TestCase
         $this->assertSame('audit', config('activitylog.default_log_name'));
         $this->assertSame(AuditActivity::class, config('activitylog.activity_model'));
         $this->assertFalse(config('activitylog.buffer.enabled'));
+        $this->assertSame(
+            DisabledLogActivityAction::class,
+            config('activitylog.actions.log_activity'),
+        );
         $this->assertSame(
             DisabledActivityLogCleanupAction::class,
             config('activitylog.actions.clean_log'),
