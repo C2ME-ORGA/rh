@@ -2,9 +2,12 @@
 
 namespace App\Shared\Audit\Services;
 
+use App\Shared\Audit\Alerts\AuditIncidentReporter;
 use App\Shared\Audit\Contracts\AuditLogger;
 use App\Shared\Audit\Contracts\AuditTransactionManager;
 use App\Shared\Audit\Data\AuditEventData;
+use App\Shared\Audit\Data\AuditIncident;
+use App\Shared\Audit\Enums\AuditIncidentCode;
 use App\Shared\Audit\Exceptions\AuditConfigurationException;
 use App\Shared\Audit\Exceptions\AuditTransactionException;
 use App\Shared\Audit\Support\AuditConfigurationGuard;
@@ -49,6 +52,7 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
 
         $businessException = null;
         $rollbackFailure = null;
+        $auditEventAction = null;
 
         try {
             $this->transactionContext->runManagerAction(
@@ -62,6 +66,7 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
             $this->assertManagedTransactionIsIntact($database, $connectionName);
 
             $event = $successEvent($result);
+            $auditEventAction = $event->action;
 
             AuditEventValidator::assertSuccessEvent($event);
             $this->logger->record($event);
@@ -92,6 +97,27 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
                 'exception' => $rollbackFailure,
                 'business_exception' => $businessException,
             ]);
+
+            $this->reportIncident(
+                AuditIncidentCode::AuditRollbackFailed,
+                $auditEventAction
+                    ?? ($failureEvent instanceof AuditEventData ? $failureEvent->action : 'audit.transaction'),
+                $rollbackFailure,
+                $failureEvent instanceof AuditEventData ? $failureEvent->correlationId : null,
+            );
+        }
+
+        if (
+            $businessException instanceof AuditTransactionException
+            || $businessException instanceof AuditConfigurationException
+        ) {
+            $this->reportIncident(
+                AuditIncidentCode::AuditCorruptionDetected,
+                $auditEventAction
+                    ?? ($failureEvent instanceof AuditEventData ? $failureEvent->action : 'audit.transaction'),
+                $businessException,
+                $failureEvent instanceof AuditEventData ? $failureEvent->correlationId : null,
+            );
         }
 
         if ($failureEvent !== null) {
@@ -109,6 +135,12 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
             $this->writeFailureEvent($failureEvent, $connection);
         } catch (Throwable $exception) {
             $this->reportCriticalFailure($failureEvent, $exception);
+            $this->reportIncident(
+                AuditIncidentCode::AuditFailureEventRecordingFailed,
+                $failureEvent->action,
+                $exception,
+                $failureEvent->correlationId,
+            );
             throw $exception;
         }
     }
@@ -133,7 +165,20 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
 
             $this->writeFailureEvent($resolvedEvent, $connectionName);
         } catch (Throwable $auditException) {
+            $failureAction = $resolvedEvent instanceof AuditEventData
+                ? $resolvedEvent->action
+                : 'audit.failure_event';
+            $failureCorrelationId = $resolvedEvent instanceof AuditEventData
+                ? $resolvedEvent->correlationId
+                : null;
+
             $this->reportCriticalFailure($resolvedEvent, $auditException, $businessException);
+            $this->reportIncident(
+                AuditIncidentCode::AuditFailureEventRecordingFailed,
+                $failureAction,
+                $auditException,
+                $failureCorrelationId,
+            );
         }
     }
 
@@ -179,6 +224,25 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
                     'connection' => $connectionName,
                     'exception' => $rollbackFailure,
                 ]);
+
+                $this->reportIncident(
+                    AuditIncidentCode::AuditRollbackFailed,
+                    $failureEvent->action,
+                    $rollbackFailure,
+                    $failureEvent->correlationId,
+                );
+            }
+
+            if (
+                $exception instanceof AuditTransactionException
+                || $exception instanceof AuditConfigurationException
+            ) {
+                $this->reportIncident(
+                    AuditIncidentCode::AuditCorruptionDetected,
+                    $failureEvent->action,
+                    $exception,
+                    $failureEvent->correlationId,
+                );
             }
 
             throw $exception;
@@ -279,5 +343,28 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
             'Échec critique de l’Audit : impossible d’enregistrer un événement d’échec.',
             $context,
         );
+    }
+
+    private function reportIncident(
+        AuditIncidentCode $code,
+        ?string $action,
+        ?Throwable $exception = null,
+        ?string $correlationId = null,
+    ): void {
+        try {
+            app(AuditIncidentReporter::class)->report(AuditIncident::critical(
+                code: $code,
+                action: $action ?? 'audit.transaction',
+                summary: $exception === null
+                    ? null
+                    : 'Exception technique : '.class_basename($exception).'.',
+                correlationId: $correlationId,
+            ));
+        } catch (Throwable $alertException) {
+            Log::warning('audit_alert_reporter_unavailable', [
+                'incident_code' => $code->value,
+                'exception_class' => $alertException::class,
+            ]);
+        }
     }
 }

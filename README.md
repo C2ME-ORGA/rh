@@ -15,7 +15,9 @@ Les conventions d'architecture et les règles de développement sont détaillée
 
 - [`AGENTS.md`](AGENTS.md) — consignes de développement pour les agents et les développeurs ;
 - [`docs/architecture.md`](docs/architecture.md) — architecture modulaire, mécanismes de découverte, communication inter-domaines et limites actuelles ;
-- [`docs/deployment-staging.md`](docs/deployment-staging.md) — pipeline de déploiement staging GitHub Actions (RC-35).
+- [`docs/deployment-staging.md`](docs/deployment-staging.md) — pipeline de déploiement staging GitHub Actions (RC-35) ;
+- [`docs/audit.md`](docs/audit.md) — socle Audit, alertes et contrôles post-déploiement (RC-244) ;
+- [`docs/audit-backup.md`](docs/audit-backup.md) — sauvegarde chiffrée OVHcloud S3, vérification et restauration isolée (RC-244 lot 5).
 
 ## Périmètre fonctionnel
 

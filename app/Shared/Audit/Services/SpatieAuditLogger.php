@@ -3,9 +3,15 @@
 namespace App\Shared\Audit\Services;
 
 use App\Models\User;
+use App\Shared\Audit\Alerts\AuditIncidentReporter;
 use App\Shared\Audit\Contracts\AuditLogger;
 use App\Shared\Audit\Data\AuditEventData;
+use App\Shared\Audit\Data\AuditIncident;
 use App\Shared\Audit\Enums\AuditActorType;
+use App\Shared\Audit\Enums\AuditIncidentCode;
+use App\Shared\Audit\Enums\AuditOutcome;
+use App\Shared\Audit\Exceptions\AuditConfigurationException;
+use App\Shared\Audit\Exceptions\AuditTransactionException;
 use App\Shared\Audit\Models\AuditActivity;
 use App\Shared\Audit\Support\AuditConfigurationGuard;
 use App\Shared\Audit\Support\AuditConnectionGuard;
@@ -15,6 +21,8 @@ use App\Shared\Audit\Support\AuditUuid;
 use Carbon\Carbon;
 use Closure;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 final class SpatieAuditLogger implements AuditLogger
 {
@@ -34,6 +42,17 @@ final class SpatieAuditLogger implements AuditLogger
     }
 
     public function record(AuditEventData $event): void
+    {
+        try {
+            $this->recordEvent($event);
+        } catch (Throwable $exception) {
+            $this->reportWriteIncident($event, $exception);
+
+            throw $exception;
+        }
+    }
+
+    private function recordEvent(AuditEventData $event): void
     {
         AuditEventValidator::assertValid($event);
         $this->configuration->assertSafe();
@@ -70,6 +89,30 @@ final class SpatieAuditLogger implements AuditLogger
         $activity->updated_at = Carbon::instance($event->occurredAt);
 
         self::runAuthorizedWrite($activity, fn () => $activity->save());
+    }
+
+    private function reportWriteIncident(AuditEventData $event, Throwable $exception): void
+    {
+        $code = match (true) {
+            $exception instanceof AuditConfigurationException,
+            $exception instanceof AuditTransactionException => AuditIncidentCode::AuditCorruptionDetected,
+            $event->outcome === AuditOutcome::Failure => AuditIncidentCode::AuditFailureEventRecordingFailed,
+            default => AuditIncidentCode::AuditWriteFailed,
+        };
+
+        try {
+            app(AuditIncidentReporter::class)->report(AuditIncident::critical(
+                code: $code,
+                action: $event->action,
+                summary: 'Exception technique : '.class_basename($exception).'.',
+                correlationId: $event->correlationId ?? $this->context->current(),
+            ));
+        } catch (Throwable $alertException) {
+            Log::warning('audit_alert_reporter_unavailable', [
+                'incident_code' => $code->value,
+                'exception_class' => $alertException::class,
+            ]);
+        }
     }
 
     private static function runAuthorizedWrite(AuditActivity $activity, Closure $callback): mixed

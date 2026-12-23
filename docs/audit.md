@@ -1,4 +1,4 @@
-# Audit - socle sécurisé (RC-244, lots 1 à 4)
+# Audit - socle sécurisé (RC-244, lots 1 à 5)
 
 ## Périmètre et architecture
 
@@ -700,6 +700,114 @@ commandes planifiées n'est pas branchée dans ces lots. Restent à traiter :
 - Toute défaillance critique de l'Audit (notamment l'échec d'écriture d'un
   événement d'échec) est signalée dans les logs Laravel au niveau `critical`.
 
+## Supervision et alertes des incidents Audit
+
+Le dispositif d'alertes complète les logs techniques sans jamais écrire dans
+`activity_log`, appeler `AuditLogger` ou ouvrir une transaction Audit.
+
+- `AuditIncident` représente un incident déjà assaini (`code`, `gravité`,
+  `nature`, `action`, `environnement`, `correlation_id` éventuel, date UTC,
+  état et résumé technique borné).
+- `AuditIncidentReporter` est le point d'entrée. Il est appelé sur échec
+  d'écriture Audit, échec d'enregistrement d'un événement d'échec, échec de
+  rollback et incohérence de configuration/connexion détectée.
+- `AuditIncidentCode` porte les codes stables : `audit_write_failed`,
+  `audit_rollback_failed`, `audit_failure_event_recording_failed`,
+  `audit_corruption_detected`, `audit_backup_failed`,
+  `audit_backup_verification_failed`, `audit_backup_restore_failed`
+  (CRITICAL), `audit_alert_mail_delivery_failed`,
+  `audit_alert_no_recipient`, `audit_alert_secondary_channel_unavailable`
+  (WARNING).
+- `AuditAlertRecipientResolver` résout dynamiquement les utilisateurs
+  `technical_admin`. En secours, `AUDIT_ALERT_FALLBACK_RECIPIENTS` fournit une
+  liste hors MySQL.
+- `AuditAlertMailer` utilise le mailer SMTP configuré par
+  `AUDIT_ALERT_MAILER` (par défaut `smtp`) ; le transport `log` est refusé.
+- La déduplication utilise `AUDIT_ALERT_DEDUP_STORE` (par défaut Redis) avec la
+  clé `audit-alert:{environment}:{incident_code}:{action}` dans un verrou
+  atomique. Premier incident immédiat, rappel après 15 minutes par défaut,
+  changement de gravité ou de nature immédiat, rétablissement confirmé.
+  Si Redis est indisponible, l'alerte critique est tentée immédiatement vers
+  les destinataires de secours sans prétendre à une déduplication.
+- `AuditFilamentIncidentNotifier` est un canal complémentaire réservé aux
+  `technical_admin`. Il ne conditionne jamais SMTP et n'est pas tenté lorsque
+  Redis ou MySQL sont indisponibles.
+- `AuditAlertGuard` empêche toute récursion de notification ; les échecs de
+  canal sont journalisés dans les logs techniques sans créer d'événement Audit.
+
+Variables d'environnement associées (valeurs non secrètes dans
+`.env.example`) : `AUDIT_ALERT_DEDUP_STORE`, `AUDIT_ALERT_REMINDER_SECONDS`,
+`AUDIT_ALERT_MAILER`, `AUDIT_ALERT_FALLBACK_RECIPIENTS`.
+
+### Commandes CLI d'exploitation Audit
+
+Les commandes sont réservées à l'exécution Artisan locale ; aucun endpoint HTTP
+ni permission métier supplémentaire n'est ajouté.
+
+Convention commune des codes de sortie :
+
+- `0` : commande exécutée avec succès (ou état `opérationnel` pour
+  `audit:status`, ou `healthy`/`degraded` pour `audit:post-deploy`) ;
+- `1` : commande exécutée mais résultat métier ou contrôle en échec (état
+  `dégradé`/`indisponible` pour `audit:status`, contrôle obligatoire en échec
+  pour `audit:check`, vérification/restauration refusée ou échouée, etc.) ;
+- `2` : argument invalide (option, identifiant, connexion non autorisée) ou
+  erreur d'exécution technique.
+
+| Commande | Rôle | Codes de sortie |
+|---|---|---|
+| `php artisan audit:status` | Synthèse de l'état base, stockage Audit, déduplication, configuration des alertes, mailer et destinataires ; état affiché `opérationnel`, `dégradé` ou `indisponible`. | `0` si `opérationnel`, `1` si `dégradé` ou `indisponible`, `2` si le diagnostic ne peut pas s'exécuter. |
+| `php artisan audit:check` | Contrôles détaillés indépendants (connexion, structure `activity_log`, lecture, store de déduplication, configuration, mailer, destinataires). | `0` si tous les contrôles obligatoires réussissent, `1` si au moins un contrôle obligatoire échoue, `2` si les contrôles ne peuvent pas s'exécuter. |
+| `php artisan audit:find` | Recherche en lecture seule des événements Audit, triée par date décroissante. | `0` succès, `2` argument invalide ou erreur d'exécution (base indisponible, etc.). |
+| `php artisan audit:incidents` | Affiche la limite de consultation : aucun historique persistant fiable n'est disponible ; les états de déduplication ne sont pas un historique. | `0`. |
+| `php artisan audit:alert-test [--force]` | Envoie un incident de test `audit_alert_test` de manière synchrone après confirmation interactive ou avec `--force`, sans écriture Audit ni modification de l'état de déduplication. | `0` succès, `1` refus/confirmation absente/échec d'envoi ou aucun destinataire. |
+| `php artisan audit:post-deploy [--json] [--strict] [--health-url=URL]` | Contrôles non destructifs après activation d'une release ; sortie lisible ou JSON. | `0` pour `healthy` ou `degraded`, `1` pour `failed`, `2` pour argument invalide ou erreur d'exécution. |
+
+Options de `audit:find` :
+
+- filtres : `--id`, `--event-uuid`, `--actor`, `--actor-type`, `--actor-id`,
+  `--action`, `--resource-type`, `--resource-id`, `--subject-type`,
+  `--subject-id`, `--outcome`, `--result`, `--from`, `--to`,
+  `--correlation-id` ;
+- pagination : `--limit` (1 à 100, défaut 25) et `--page` (défaut 1).
+
+Les commandes de sauvegarde/restauration (`audit:backup`, `audit:backup-list`,
+`audit:backup-verify`, `audit:restore`) sont documentées avec leurs codes de
+sortie dans [`docs/audit-backup.md`](audit-backup.md). Les commandes de
+diagnostic restent en lecture seule ; `audit:backup`, `audit:restore` et
+`audit:alert-test` sont explicitement des opérations avec effets de bord.
+
+La sortie de recherche n'affiche que l'identifiant, la date, l'action, le type et
+l'identifiant d'acteur, le type et l'identifiant de ressource, le résultat, l'UUID
+d'événement et le `correlation_id` ; les propriétés et métadonnées ne sont jamais
+affichées.
+
+### Contrôles post-déploiement
+
+`php artisan audit:post-deploy` orchestre des contrôles structurés
+(`id`, `category`, `status`, `required`, `summary`, `duration_ms`) sans écriture
+dans `activity_log`, sans envoi SMTP, sans vidage de cache et sans modification
+des clés Redis existantes.
+
+- Obligatoires : application, environnement/configuration, mode maintenance,
+  connexion et structure `activity_log`, migrations appliquées, lecture Audit,
+  store de déduplication et verrous, configuration/mailer/destinataires
+  d'alerte, panel Filament et autorisation `technical_admin`.
+- Facultatifs : santé HTTP `/up` (`skipped` si le serveur n'est pas accessible
+  depuis le contexte d'exécution) et connexion au backend de file d'attente
+  (`warning` si indisponible). La présence réelle des workers n'est pas
+  affirmée ; elle reste du ressort des scripts d'exploitation.
+
+Statuts : `healthy` (tous les contrôles obligatoires réussissent et aucun
+facultatif n'est en warning/skipped), `degraded` (au moins un facultatif en
+warning, failed ou skipped sans échec obligatoire) et `failed` (au moins un
+contrôle obligatoire échoue). Codes de sortie : `0` pour `healthy` ou
+`degraded`, `1` pour `failed`, `2` pour argument invalide ou erreur
+d'exécution. `--strict` élève les avertissements/échecs facultatifs en échec ;
+un contrôle facultatif `skipped` non applicable reste distingué. `--json`
+produit uniquement un JSON sur stdout ; `--health-url` permet de cibler une URL
+de santé complète différente de `APP_URL/up`.
+
 ## Conservation et historique
 
 Aucune purge automatique ou manuelle n'est activée :
@@ -863,3 +971,31 @@ son identifiant technique.
 8. Toute nouvelle clé de métadonnée ou tout changement de contrat/configuration
    Audit doit être décidé explicitement dans le domaine Audit, documenté dans
    ce fichier et couvert par un test dédié.
+
+## Sauvegarde et restauration Audit (LOT 5)
+
+Le lot 5 ajoute la sauvegarde quotidienne complète chiffrée et signée vers
+OVHcloud S3, la vérification distante, l'index signé et la restauration dans
+une cible isolée. L'exploitation, les variables d'environnement, les clés, les
+commandes, les modèles systemd et les limites de validation sont détaillés
+dans [`docs/audit-backup.md`](audit-backup.md).
+
+- Aucun mécanisme de purge, rétention ou suppression distante automatique
+  n'est ajouté ; le versioning du bucket privé est obligatoire.
+- Les opérations de sauvegarde et de restauration n'écrivent jamais dans
+  `activity_log` et n'utilisent ni `AuditLogger` ni `AuditTransactionManager`.
+- Les échecs sont signalés par le circuit d'alerte existant avec les codes
+  `audit_backup_failed`, `audit_backup_verification_failed` et
+  `audit_backup_restore_failed`.
+- La restauration est toujours manuelle, refusée vers la base applicative ou
+  un répertoire non isolé/non vide, et ne recrée jamais d'événement Audit
+  absent de la sauvegarde.
+- Les tests automatisés s'exécutent sur SQLite en mémoire avec un stockage S3
+  simulé ; aucune validation réelle OVHcloud, MySQL/MariaDB native, systemd ou
+  production n'a été effectuée.
+- La connexion de restauration autorisée est `audit_restore` (nom de connexion
+  Laravel) ; `rh_c2me_restore` est le nom de base par défaut de cette connexion.
+  `--connection` ne peut pas désigner une autre connexion.
+- Le détail des codes de sortie, de l'index absent, des limites de cohérence
+  workers/requêtes et de la conservation indépendante des clés figure dans
+  [`docs/audit-backup.md`](audit-backup.md).

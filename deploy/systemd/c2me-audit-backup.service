@@ -1,0 +1,30 @@
+[Unit]
+Description=Sauvegarde quotidienne chiffrée et signée Audit RH C2ME
+Documentation=file:/www/wwwroot/rh-staging.c2me.fr/current/docs/audit-backup.md
+Wants=network-online.target
+After=network-online.target mariadb.service mysql.service
+ConditionPathExists=/www/wwwroot/rh-staging.c2me.fr/current/artisan
+
+# Modèle systemd. Le chemin ci-dessus est celui du staging documenté dans
+# docs/deployment-staging.md. En production, remplacer WorkingDirectory,
+# ExecStart, ReadWritePaths, Documentation et ConditionPathExists par les
+# chemins réellement validés pour la release et le stockage partagé ; aucun
+# chemin de production n'est supposé par ce dépôt. Adapter également le binaire
+# PHP s'il n'est pas /usr/bin/php.
+
+[Service]
+Type=oneshot
+User=www
+Group=www
+UMask=0077
+WorkingDirectory=/www/wwwroot/rh-staging.c2me.fr/current
+ExecStart=/usr/bin/php /www/wwwroot/rh-staging.c2me.fr/current/artisan audit:backup --json
+TimeoutStartSec=6h
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+# Le répertoire de travail par défaut est dans shared/storage/app/private ;
+# si AUDIT_BACKUP_WORKING_DIR pointe vers shared/backups (chemin staging
+# documenté), ajouter également ce chemin ici. Adapter en production.
+ReadWritePaths=/www/wwwroot/rh-staging.c2me.fr/shared/storage /www/wwwroot/rh-staging.c2me.fr/shared/backups
