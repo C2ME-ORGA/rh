@@ -1,4 +1,4 @@
-# Audit — socle sécurisé (RC-244, lots 1 et 2 corrigés)
+# Audit - socle sécurisé (RC-244, lots 1 à 3)
 
 ## Périmètre et architecture
 
@@ -22,6 +22,9 @@ dépend d'aucun domaine métier. Son organisation interne est la suivante :
   contexte transactionnel (`AuditTransactionContext`) et gardes de
   configuration/connexion ;
 - `Actions/` : actions Spatie neutralisées (journalisation et purge) ;
+- `Policies/` : politique d'accès en lecture seule `AuditActivityPolicy` ;
+- `Filament/Resources/AuditActivities/` : ressource Filament de consultation du
+  journal Audit (uniquement dans le panel Administration) ;
 - `Exceptions/` : `AuditConfigurationException` et `AuditTransactionException` ;
 - `Http/Middleware/` : génération du `correlation_id` par requête HTTP.
 
@@ -439,6 +442,151 @@ doit donc pas être présentée comme effective.
 - la protection multi-connexions ne porte que sur les connexions Laravel
   gardées et les transactions suivies par Laravel, pas sur des PDO créés
   manuellement.
+
+## Consultation du journal Audit (LOT 3)
+
+### Autorisation
+
+La consultation des événements Audit est **strictement réservée au profil
+système `technical_admin`**. Le contrôle est porté côté serveur par
+`App\Shared\Audit\Policies\AuditActivityPolicy`, enregistrée sur
+`AuditActivity` par `AuditServiceProvider` et évaluée par Laravel Gate et
+Filament :
+
+- `viewAny()` et `view()` vérifient
+  `AuthorizationService::hasRole($user, SystemRole::TechnicalAdmin->value)` ;
+- les profils `management`, `employee`, les profils personnalisés, les
+  utilisateurs sans profil et les invités sont refusés ;
+- `create()`, `update()`, `delete()`, `deleteAny()`, `restore()`,
+  `restoreAny()`, `forceDelete()`, `forceDeleteAny()`, `replicate()` et
+  `reorder()` retournent toujours `false`.
+
+Le choix de la vérification du profil système via le contrat public
+`AuthorizationService` plutôt que la création d'une nouvelle permission est
+volontaire : la règle du ticket dépend directement du profil système
+`technical_admin` et non d'une permission métier attribuable à un autre profil.
+Aucun second système d'autorisation ni nouvelle permission n'est introduit.
+
+Le contrôle s'applique au middleware du panel Administration, aux Policies et
+aux composants Livewire Filament : un utilisateur non autorisé reçoit un HTTP
+403 sur une URL directe (`/admin/audit-events`, `/admin/audit-events/{id}`) ou
+sur un composant Livewire, et un invité est redirigé vers la connexion du
+panel. Le masquage de la navigation ne constitue pas le contrôle d'accès.
+
+### Organisation de la ressource
+
+La ressource Filament
+`App\Shared\Audit\Filament\Resources\AuditActivities\AuditActivityResource`
+est enregistrée explicitement dans `AdminPanelProvider` uniquement, sous le
+libellé **Journal d'audit** et le chemin `/admin/audit-events`. Elle n'est
+jamais enregistrée dans le panel Salarié et n'est pas concernée par la
+découverte automatique des domaines. Ses seules pages sont :
+
+- `ListAuditActivities` (`/admin/audit-events`) ;
+- `ViewAuditActivity` (`/admin/audit-events/{record}`).
+
+Le modèle `AuditActivity` et sa table `activity_log` restent inchangés. Le
+cœur métier du domaine Audit (`Models`, `Services`, `Database`, `Support`,
+`Contracts`, `Data`, `Enums`, `Actions`, `Exceptions`, `Http`, `Providers` et
+`Policies`) ne dépend pas de Filament ; seule la couche
+`Filament/Resources/AuditActivities` utilise l'API Filament, ce qui est
+vérifié par les tests d'architecture.
+
+### Liste, colonnes et performance
+
+La liste est triée par défaut du plus récent au plus ancien
+(`created_at` décroissant puis `id` décroissant) et paginée par défaut à
+25 éléments (options 25, 50, 100). Elle exploite les index existants et
+n'affiche que les données nécessaires :
+
+- Date et heure (`created_at`) ;
+- Action (`description`) ;
+- Type d'acteur (`properties.actor_type`) ;
+- Acteur (utilisateur `User` associé au `causer`, ou représentation adaptée) ;
+- Type de ressource (`subject_type`) ;
+- Identifiant ressource (`subject_id`) ;
+- Résultat (`properties.outcome`) ;
+- Motif d'échec (`properties.failure_reason`) ;
+- Adresse IP (`properties.ip_address`) ;
+- Correlation ID (`correlation_id`) ;
+- Event UUID (`event_uuid`).
+
+La relation polymorphique `causer` est chargée en une requête via
+`with('causer')` afin d'éviter les requêtes N+1. Lorsque l'acteur est un
+utilisateur existant, seul son nom et son identifiant technique sont affichés
+à partir du modèle `User` ; aucune donnée personnelle n'est dupliquée dans la
+table Audit. Les acteurs `system` et `anonymous` sont affichés respectivement
+comme « Système » et « Anonyme », et un utilisateur supprimé ou introuvable
+comme « Utilisateur #id (introuvable) ». Les ressources sont affichées
+uniquement par type et identifiant technique.
+
+### Filtres
+
+Tous les filtres s'exécutent en base de données et peuvent être combinés :
+
+- **Action** : sélection des actions présentes dans le journal (requête
+  `DISTINCT` sur `description`, sans chargement des événements) ;
+- **Type d'acteur** : `user`, `system`, `anonymous` via
+  `properties->actor_type` ;
+- **Acteur** : sélection d'un utilisateur existant, filtrée sur
+  `causer_type = (new User)->getMorphClass()` (valeur canonique, par défaut
+  `App\Models\User`) et `causer_id` afin d'éviter les collisions avec un autre
+  type morph utilisant le même identifiant ;
+- **Période** : date de début et date de fin inclusives sur `created_at` ;
+- **Résultat** : `success` ou `failure` via `properties->outcome` ;
+- **Correlation ID** : recherche exacte sur `correlation_id`.
+
+La liste ne charge jamais l'ensemble du journal en mémoire et le menu déroulant
+d'acteurs ne charge que les utilisateurs, pas les événements.
+
+### Consultation détaillée
+
+La page `ViewAuditActivity` présente en lecture seule et de manière structurée :
+
+- l'identité technique (`id`, `event_uuid`, `correlation_id`, date et heure) ;
+- l'événement (action, résultat, motif d'échec, adresse IP) ;
+- l'acteur (type et représentation compréhensible) ;
+- la ressource (`subject_type`, `subject_id`, ou état non renseigné) ;
+- les seules métadonnées autorisées présentes dans `properties` parmi la
+  liste blanche `AuditMetadata::ALLOWED_KEYS` (`source`, `operation`,
+  `document_type`).
+
+La page n'affiche jamais `attribute_changes`, le contenu d'une ressource
+métier, les valeurs d'attributs Eloquent, ni des clés de métadonnées hors
+liste blanche.
+
+### Garanties de lecture seule
+
+La ressource n'expose ni création, ni modification, ni suppression, ni
+suppression en masse, ni restauration, ni export, ni action personnalisée
+d'écriture :
+
+- aucune page `create` ou `edit` et aucune route correspondante ;
+- `AuditActivityPolicy` refuse toutes les abilities d'écriture ;
+- aucun bouton ou bulk action d'écriture n'est enregistré dans la table ;
+- `AuditActivityResource` ne contient aucun appel d'écriture ;
+- les protections du LOT 1 et du LOT 2 restent actives : `AuditActivity`
+  refuse la modification et la suppression, `AuditActivityBuilder` et
+  `AuditQueryBuilder` bloquent les écritures Eloquent/SQL du modèle,
+  `AuditGuardedQueryBuilder` bloque les écritures des builders Laravel et
+  `AuditLogger` reste le seul chemin d'écriture autorisé.
+
+Comme pour le reste du socle Audit, ces protections sont applicatives et
+n'interceptent **pas** les accès SQL/PDO directs : le compte SQL applicatif
+conserve le droit `INSERT` nécessaire au logger et la limite décrite
+précédemment reste applicable. La POC MariaDB `SQL SECURITY DEFINER` reste
+étudiée mais non implémentée ni validée dans le dépôt.
+
+### Limites connues de la consultation
+
+- pas d'export, pas de purge et aucune modification de la politique de
+  conservation ;
+- les filtres JSON (`properties->...`) reposent sur le support JSON du moteur
+  (SQLite en tests, MariaDB/MySQL en cible) ;
+- les acteurs supprimés ne peuvent pas être identifiés par leur nom : seul
+  l'identifiant technique est conservé dans l'événement ;
+- la ressource ne remplace pas une procédure SQL de protection des écritures
+  brutes et ne prétend pas protéger contre un accès PDO/SQL direct.
 
 ## Corrélation
 

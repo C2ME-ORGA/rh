@@ -9,6 +9,8 @@ use App\Shared\Audit\Database\AuditGuardedMySqlConnection;
 use App\Shared\Audit\Database\AuditGuardedPostgresConnection;
 use App\Shared\Audit\Database\AuditGuardedSqliteConnection;
 use App\Shared\Audit\Database\AuditGuardedSqlServerConnection;
+use App\Shared\Audit\Models\AuditActivity;
+use App\Shared\Audit\Policies\AuditActivityPolicy;
 use App\Shared\Audit\Services\DatabaseAuditTransactionManager;
 use App\Shared\Audit\Services\SpatieActivityGuard;
 use App\Shared\Audit\Services\SpatieAuditLogger;
@@ -17,6 +19,7 @@ use App\Shared\Audit\Support\AuditConnectionGuard;
 use App\Shared\Audit\Support\AuditContext;
 use App\Shared\Audit\Support\AuditTransactionContext;
 use Illuminate\Database\Connection;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 
 final class AuditServiceProvider extends ServiceProvider
@@ -39,6 +42,8 @@ final class AuditServiceProvider extends ServiceProvider
     {
         $this->app->make(AuditConfigurationGuard::class)->assertSafe();
         $this->app->make(SpatieActivityGuard::class)->register();
+
+        Gate::policy(AuditActivity::class, AuditActivityPolicy::class);
     }
 
     /**

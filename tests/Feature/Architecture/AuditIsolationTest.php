@@ -4,6 +4,8 @@ namespace Tests\Feature\Architecture;
 
 use App\Shared\Audit\Contracts\AuditLogger;
 use App\Shared\Audit\Data\AuditEventData;
+use App\Shared\Authorization\Contracts\AuthorizationService;
+use App\Shared\Authorization\Enums\SystemRole;
 use ReflectionClass;
 use Symfony\Component\Finder\Finder;
 use Tests\Support\Architecture\PhpReferenceExtractor;
@@ -37,6 +39,8 @@ class AuditIsolationTest extends TestCase
             'App\\Shared\\Audit\\Services',
             'App\\Shared\\Audit\\Actions',
             'App\\Shared\\Audit\\Database',
+            'App\\Shared\\Audit\\Policies',
+            'App\\Shared\\Audit\\Filament',
             'App\\Shared\\Audit\\Support',
             'App\\Shared\\Audit\\Http',
             'App\\Shared\\Audit\\Providers',
@@ -78,6 +82,7 @@ class AuditIsolationTest extends TestCase
                 'App\\Shared\\Audit\\Services',
                 'App\\Shared\\Audit\\Actions',
                 'App\\Shared\\Audit\\Database',
+                'App\\Shared\\Audit\\Policies',
             ] as $prefix) {
                 foreach ($extractor->referencesInFile($path, $prefix) as $reference) {
                     $violations[] = "{$reference} dans {$path}";
@@ -150,5 +155,119 @@ class AuditIsolationTest extends TestCase
         );
 
         $this->assertSame([], $references);
+    }
+
+    public function test_audit_core_does_not_depend_on_filament(): void
+    {
+        $auditPath = str_replace('\\', '/', app_path('Shared/Audit'));
+        $filamentPath = $auditPath.'/Filament/';
+        $extractor = new PhpReferenceExtractor;
+        $violations = [];
+
+        $files = Finder::create()
+            ->files()
+            ->in(app_path('Shared/Audit'))
+            ->name('*.php');
+
+        foreach ($files as $file) {
+            $path = str_replace('\\', '/', $file->getRealPath() ?: $file->getPathname());
+
+            if (str_starts_with($path, $filamentPath)) {
+                continue;
+            }
+
+            foreach ($extractor->referencesInFile($path, 'Filament') as $reference) {
+                $violations[] = "{$reference} dans {$path}";
+            }
+        }
+
+        $this->assertSame([], $violations, implode(PHP_EOL, $violations));
+    }
+
+    public function test_audit_filament_uses_existing_authorization_and_exposes_no_write_mechanism(): void
+    {
+        $extractor = new PhpReferenceExtractor;
+        $policyPath = app_path('Shared/Audit/Policies/AuditActivityPolicy.php');
+        $authorizationReferences = $extractor->referencesInFile($policyPath, 'App\\Shared\\Authorization');
+
+        $this->assertContains(AuthorizationService::class, $authorizationReferences);
+        $this->assertContains(SystemRole::class, $authorizationReferences);
+
+        $forbiddenActionClasses = [
+            'CreateAction',
+            'EditAction',
+            'DeleteAction',
+            'DeleteBulkAction',
+            'ForceDeleteAction',
+            'ForceDeleteBulkAction',
+            'RestoreAction',
+            'RestoreBulkAction',
+        ];
+
+        $forbiddenMethods = [
+            'create',
+            'save',
+            'update',
+            'delete',
+            'forceDelete',
+            'restore',
+            'insert',
+            'insertGetId',
+            'upsert',
+            'updateOrInsert',
+            'truncate',
+        ];
+
+        $violations = [];
+        $files = Finder::create()
+            ->files()
+            ->in(app_path('Shared/Audit/Filament'))
+            ->name('*.php')
+            ->sortByName();
+
+        foreach ($files as $file) {
+            $path = $file->getRealPath() ?: $file->getPathname();
+            $code = file_get_contents($path);
+
+            if ($code === false) {
+                continue;
+            }
+
+            $tokens = token_get_all($code);
+
+            foreach ($tokens as $index => $token) {
+                if (! is_array($token)) {
+                    continue;
+                }
+
+                if ($token[0] === T_STRING) {
+                    if (in_array($token[1], $forbiddenActionClasses, true)) {
+                        $violations[] = "Classe d'action interdite {$token[1]} dans {$path}";
+                    }
+
+                    if (in_array($token[1], ['skipAuthorization', 'shouldSkipAuthorization'], true)) {
+                        $violations[] = "Contournement d'autorisation interdit {$token[1]} dans {$path}";
+                    }
+                }
+
+                if ($token[0] !== T_OBJECT_OPERATOR && $token[0] !== T_NULLSAFE_OBJECT_OPERATOR) {
+                    continue;
+                }
+
+                $nextIndex = $index + 1;
+
+                while (isset($tokens[$nextIndex]) && is_array($tokens[$nextIndex]) && in_array($tokens[$nextIndex][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+                    $nextIndex++;
+                }
+
+                $next = $tokens[$nextIndex] ?? null;
+
+                if (is_array($next) && $next[0] === T_STRING && in_array($next[1], $forbiddenMethods, true)) {
+                    $violations[] = "Méthode d'écriture interdite ->{$next[1]}() dans {$path}";
+                }
+            }
+        }
+
+        $this->assertSame([], array_values(array_unique($violations)), implode(PHP_EOL, array_values(array_unique($violations))));
     }
 }

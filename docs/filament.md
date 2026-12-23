@@ -77,8 +77,9 @@ Chaque provider conserve sa configuration propre :
 | `EmployeeResource` et pages `Employees` | Oui, via `DomainComponentDiscovery` | Non |
 | `RoleResource` — Profils (`/admin/roles`) | Oui, enregistrée explicitement | Non |
 | `PermissionResource` — Permissions (`/admin/permissions`) | Oui, enregistrée explicitement | Non |
-| `UserRoleAssignmentResource` — Attributions (`/admin/user-role-assignments`) | Oui, enregistrée explicitement | Non |
-| `EmployeeProfile` — Mon dossier (`/employee/mon-dossier`) | Non | Oui, enregistrée explicitement |
+| `UserRoleAssignmentResource` - Attributions (`/admin/user-role-assignments`) | Oui, enregistrée explicitement | Non |
+| `AuditActivityResource` - Journal d'audit (`/admin/audit-events`) | Oui, enregistrée explicitement, profil `technical_admin` uniquement | Non |
+| `EmployeeProfile` - Mon dossier (`/employee/mon-dossier`) | Non | Oui, enregistrée explicitement |
 | Dashboard standard | Oui | Oui |
 | `AccountWidget` | Oui | Oui |
 | `FilamentInfoWidget` | Oui | Non |
