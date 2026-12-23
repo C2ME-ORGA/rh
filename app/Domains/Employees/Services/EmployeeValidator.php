@@ -83,7 +83,7 @@ final class EmployeeValidator
         $validated = Validator::make($prepared, $rules)->validate();
 
         /** @var array<string, mixed> $validated */
-        return Arr::except($validated, ['employee_number', 'status']);
+        return Arr::except($validated, ['employee_number', 'status', 'user_id']);
     }
 
     /**
@@ -96,6 +96,7 @@ final class EmployeeValidator
 
         return [
             'employee_number' => ['prohibited'],
+            'user_id' => ['prohibited'],
             'status' => ['prohibited'],
             'birth_name' => [...$requiredRules, 'string', 'max:255'],
             'usage_name' => [...$nullableRules, 'string', 'max:255'],

@@ -2,13 +2,17 @@
 
 namespace Tests\Feature\Employees;
 
+use App\Domains\Employees\Actions\CreateEmployee;
+use App\Domains\Employees\Actions\UpdateEmployeeBankDetails;
 use App\Domains\Employees\Filament\Resources\Employees\EmployeeResource;
 use App\Domains\Employees\Filament\Resources\Employees\Pages\EditEmployee;
 use App\Domains\Employees\Filament\Resources\Employees\Pages\ViewEmployee;
 use App\Domains\Employees\Models\Employee;
 use App\Domains\Employees\Policies\EmployeePolicy;
+use App\Shared\Authorization\Enums\SystemRole;
 use Filament\Facades\Filament;
 use Filament\Http\Middleware\Authenticate;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\Gate;
 use Livewire\Livewire;
 
@@ -26,6 +30,7 @@ class EmployeeAuthorizationTest extends EmployeeTestCase
     public function test_employee_policy_denies_by_default_and_grants_only_defined_abilities(): void
     {
         $actor = $this->makeUser();
+        $this->grantAllEmployeePermissions($actor);
         $employee = $this->createEmployeeAs($actor);
         $user = $this->makeUser('user@example.test');
 
@@ -232,6 +237,117 @@ class EmployeeAuthorizationTest extends EmployeeTestCase
         $this->actingAs($bankViewer)
             ->get(EmployeeResource::getUrl('bank-details', ['record' => $employee]))
             ->assertOk();
+    }
+
+    public function test_management_profile_can_all_employee_and_bank_permissions(): void
+    {
+        $manager = $this->makeUser(role: SystemRole::Management);
+        $employee = $this->createEmployeeAs($manager);
+        $bankDetails = $employee->bankDetails()->create([
+            'iban' => 'DE89370400440532013000',
+            'bic' => 'COBADEFFXXX',
+        ]);
+
+        $this->assertTrue($manager->can('viewAny', Employee::class));
+        $this->assertTrue($manager->can('view', $employee));
+        $this->assertTrue($manager->can('create', Employee::class));
+        $this->assertTrue($manager->can('update', $employee));
+        $this->assertTrue($manager->can('deactivate', $employee));
+        $this->assertTrue($manager->can('viewBankDetails', $employee));
+        $this->assertTrue($manager->can('updateBankDetails', $employee));
+        $this->assertTrue(Gate::forUser($manager)->allows('view', $bankDetails));
+        $this->assertTrue(Gate::forUser($manager)->allows('update', $bankDetails));
+        $this->assertFalse(Gate::forUser($manager)->allows('delete', $bankDetails));
+        $this->assertFalse($manager->can('delete', $employee));
+    }
+
+    public function test_technical_admin_profile_does_not_receive_employee_permissions(): void
+    {
+        $manager = $this->makeUser(role: SystemRole::Management);
+        $employee = $this->createEmployeeAs($manager);
+        $bankDetails = $employee->bankDetails()->create([
+            'iban' => 'DE89370400440532013000',
+            'bic' => 'COBADEFFXXX',
+        ]);
+        $technicalAdmin = $this->makeUser('technical@example.test', SystemRole::TechnicalAdmin);
+
+        $this->assertTrue($technicalAdmin->can('authorization.roles.view'));
+        $this->assertFalse($technicalAdmin->can('viewAny', Employee::class));
+        $this->assertFalse($technicalAdmin->can('view', $employee));
+        $this->assertFalse($technicalAdmin->can('create', Employee::class));
+        $this->assertFalse($technicalAdmin->can('update', $employee));
+        $this->assertFalse($technicalAdmin->can('deactivate', $employee));
+        $this->assertFalse($technicalAdmin->can('viewBankDetails', $employee));
+        $this->assertFalse($technicalAdmin->can('updateBankDetails', $employee));
+        $this->assertFalse(Gate::forUser($technicalAdmin)->allows('view', $bankDetails));
+        $this->assertFalse(Gate::forUser($technicalAdmin)->allows('update', $bankDetails));
+
+        try {
+            app(CreateEmployee::class)->execute($this->employeeData(), $technicalAdmin);
+            $this->fail('La création aurait dû être refusée à l’Administrateur technique.');
+        } catch (AuthorizationException) {
+            $this->assertSame(1, Employee::query()->count());
+        }
+
+        try {
+            app(UpdateEmployeeBankDetails::class)->execute($employee, [
+                'iban' => 'FR7630006000011234567890189',
+                'bic' => 'AGRIFRPP',
+            ], $technicalAdmin);
+            $this->fail('La modification bancaire aurait dû être refusée à l’Administrateur technique.');
+        } catch (AuthorizationException) {
+            $this->assertSame('DE89370400440532013000', $employee->fresh()?->bankDetails?->iban);
+        }
+    }
+
+    public function test_employee_profile_does_not_receive_employee_permissions(): void
+    {
+        $manager = $this->makeUser(role: SystemRole::Management);
+        $employee = $this->createEmployeeAs($manager);
+        $employeeUser = $this->makeUser('employee@example.test', SystemRole::Employee);
+
+        $this->assertFalse($employeeUser->can('viewAny', Employee::class));
+        $this->assertFalse($employeeUser->can('view', $employee));
+        $this->assertFalse($employeeUser->can('create', Employee::class));
+        $this->assertFalse($employeeUser->can('update', $employee));
+        $this->assertFalse($employeeUser->can('deactivate', $employee));
+        $this->assertFalse($employeeUser->can('viewBankDetails', $employee));
+        $this->assertFalse($employeeUser->can('updateBankDetails', $employee));
+
+        try {
+            app(CreateEmployee::class)->execute($this->employeeData(), $employeeUser);
+            $this->fail('La création aurait dû être refusée au profil Salarié.');
+        } catch (AuthorizationException) {
+            $this->assertSame(1, Employee::query()->count());
+        }
+    }
+
+    public function test_technical_and_employee_profiles_are_refused_on_all_employee_routes(): void
+    {
+        $manager = $this->makeUser(role: SystemRole::Management);
+        $employee = $this->createEmployeeAs($manager);
+        $technicalAdmin = $this->makeUser('technical@example.test', SystemRole::TechnicalAdmin);
+        $employeeUser = $this->makeUser('employee@example.test', SystemRole::Employee);
+
+        $urls = [
+            EmployeeResource::getUrl('index'),
+            EmployeeResource::getUrl('create'),
+            EmployeeResource::getUrl('view', ['record' => $employee]),
+            EmployeeResource::getUrl('edit', ['record' => $employee]),
+            EmployeeResource::getUrl('bank-details', ['record' => $employee]),
+        ];
+
+        foreach ([$technicalAdmin, $employeeUser] as $user) {
+            $this->flushSession();
+
+            foreach ($urls as $url) {
+                $status = $this->actingAs($user)
+                    ->get($url)
+                    ->getStatusCode();
+
+                $this->assertSame(403, $status, "Le profil {$user->email} doit être refusé sur {$url}.");
+            }
+        }
     }
 }
 

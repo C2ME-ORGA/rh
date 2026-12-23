@@ -16,15 +16,18 @@ Champs gérés :
 - coordonnées : `address`, `address_complement` (facultatif), `postal_code`, `city`, `country_code` (ISO alpha-2), `personal_phone`, `personal_email` ;
 - situation personnelle : `marital_status`, `dependents_count` ;
 - informations administratives : `company_entry_date`, `establishment_name` (facultatif, 150 caractères maximum) ;
-- statut du dossier : `status` (`active` / `inactive`, cast vers l’énumération `EmployeeStatus`).
+- statut du dossier : `status` (`active` / `inactive`, cast vers l’énumération `EmployeeStatus`) ;
+- compte utilisateur associé : `user_id` nullable et unique, clé étrangère vers `users.id` avec `nullOnDelete()`.
 
 La migration additive `2026_12_21_000002_rename_employee_administrative_columns.php` aligne les colonnes historiques `hire_date` et `establishment` sur `company_entry_date` et `establishment_name` (`VARCHAR(150)`, nullable), sans modifier les migrations de création.
+
+La migration additive RC-243 `2026_12_21_000003_add_user_id_to_employees_table.php` ajoute `employees.user_id` sans modifier les migrations existantes. La colonne est nullable : un salarié peut exister sans compte utilisateur et aucun compte, profil ou lien n’est créé automatiquement pour les données existantes. L’unicité garantit qu’un utilisateur n’est associé qu’à un seul salarié ; `nullOnDelete()` préserve le dossier si un compte utilisateur est supprimé. `user_id` n’est pas `fillable`, est interdit dans les payloads `CreateEmployee` / `UpdateEmployee` et est bloqué dans les mises à jour de masse du builder. Relations Eloquent : `Employee::user()` (`BelongsTo`) et `User::employee()` (`HasOne`).
 
 Le modèle `Employee` ne contient volontairement aucune donnée contractuelle faisant autorité (emploi, statut professionnel, classification, niveau conventionnel, type de contrat, rémunération, périodes d’effet). Aucune colonne redondante n’a été ajoutée pour ces informations.
 
 Les informations professionnelles issues des contrats ne sont pas affichées dans la fiche tant qu’aucun contrat public de consultation du domaine `Contracts` n’existe. Elles devront être lues exclusivement via un contrat public `Contracts/*Query` lors de RC-17 / RC-37, sans accès direct aux modèles du domaine `Contracts` et sans duplication dans `employees`.
 
-La création d’un salarié ne crée et ne référence aucun compte utilisateur. Le lien explicite et sécurisé entre salarié et compte utilisateur reste hors périmètre RC-36 et relève de RC-16.
+La création d’un salarié ne crée et ne référence aucun compte utilisateur. L’association facultative avec un compte existant est gérée exclusivement par `EmployeeAccountManager` (voir section 2), sans jamais modifier le profil de l’utilisateur.
 
 Les attributs personnels détaillés sont exclus de la sérialisation Eloquent générique (`toArray()` / JSON) par défaut. Les formulaires et infolists Filament continuent de lire les attributs via `attributesToArray()` et restent fonctionnels ; toute future API ou export devra passer par une représentation explicite et autorisée.
 
@@ -65,7 +68,9 @@ Les actions se trouvent dans `app/Domains/Employees/Actions/` et portent la logi
 | `DeactivateEmployee` | Autorise, recharge le salarié sous verrou, passe le statut à `inactive` sans suppression du dossier, de ses données ni de ses coordonnées bancaires. Une désactivation déjà réalisée ne produit ni nouvelle écriture ni nouvel événement. |
 | `UpdateEmployeeBankDetails` | Autorise spécifiquement l’accès bancaire, valide et normalise IBAN/BIC (majuscules, espaces retirés, format contrôlé), verrouille le salarié puis l’enregistrement bancaire dans la transaction, puis crée ou met à jour l’enregistrement bancaire unique. |
 
-La validation est centralisée dans `Services/EmployeeValidator` : champs obligatoires, longueurs, date de naissance non future, format e-mail, code pays ISO à deux lettres, nombre de personnes à charge entier positif, format IBAN/BIC. Les actions refusent toute donnée `employee_number` ou `status` injectée manuellement.
+Le service `Services/EmployeeAccountManager` gère l’association et la dissociation `User` / `Employee` (`attach()`, `detach()`). Il exige la permission globale `employees.update` via `EmployeePolicy::manageAccount`, utilise une transaction avec verrouillage de l’employé et de l’utilisateur, refuse les doubles associations, vérifie l’existence de l’utilisateur et ne modifie jamais son profil. Aucune interface Filament d’association n’est exposée.
+
+La validation est centralisée dans `Services/EmployeeValidator` : champs obligatoires, longueurs, date de naissance non future, format e-mail, code pays ISO à deux lettres, nombre de personnes à charge entier positif, format IBAN/BIC. Les actions refusent toute donnée `employee_number`, `user_id` ou `status` injectée manuellement.
 
 `ActorResolver` exige un utilisateur authentifié (`App\Models\User`) et lève une `AuthorizationException` sinon. Les actions peuvent recevoir explicitement l’acteur ou résoudre l’utilisateur courant.
 
@@ -78,24 +83,25 @@ Les policies sont enregistrées dans `EmployeesServiceProvider::boot()` :
 - `EmployeePolicy` pour `Employee` ;
 - `EmployeeBankDetailsPolicy` pour `EmployeeBankDetails`, qui délègue aux capacités bancaires du salarié.
 
-Les policies sont **fermées par défaut** : elles s’appuient sur des capacités Laravel `Gate` qui ne sont définies nulle part dans le domaine. Aucun rôle, aucune table de permissions et aucun service d’autorisation parallèle n’ont été créés. En l’état, sans intégration RC-1, tous les accès sont refusés.
+Depuis RC-243 (LOT 3), les policies consomment le contrat public `App\Shared\Authorization\Contracts\AuthorizationService` via injection de dépendance. Elles ne connaissent ni les modèles `Role` / `Permission` ni l’implémentation Eloquent. Les permissions sont déclarées par le domaine dans `EmployeesServiceProvider::boot()` auprès de `PermissionRegistrar` et enregistrées en base par les seeders RC-243.
 
-Capacités attendues à fournir par RC-1 (via le mécanisme Laravel `Gate` ou une intégration équivalente) :
+Permissions du domaine :
 
-| Capacité `Gate` | Opération protégée |
-|---|---|
-| `employees.view` | Liste, recherche et consultation de la fiche (hors banque). |
-| `employees.create` | Création d’un dossier salarié. |
-| `employees.update` | Modification des informations administratives. |
-| `employees.deactivate` | Désactivation sans suppression. |
-| `employees.bank-details.view` | Consultation dédiée des coordonnées bancaires. |
-| `employees.bank-details.update` | Modification des coordonnées bancaires. |
+| Permission | Opération protégée | Sensible |
+|---|---|---:|
+| `employees.view` | Liste, recherche et consultation de la fiche (hors banque). | Non |
+| `employees.self.view` | Consultation de son propre dossier salarié associé au compte authentifié. | Non |
+| `employees.create` | Création d’un dossier salarié. | Non |
+| `employees.update` | Modification des informations administratives. | Non |
+| `employees.deactivate` | Désactivation sans suppression. | Non |
+| `employees.bank-details.view` | Consultation dédiée des coordonnées bancaires. | Oui |
+| `employees.bank-details.update` | Modification des coordonnées bancaires. | Oui |
 
-Les capacités bancaires sont distinctes des capacités générales : disposer de `employees.view` / `employees.update` ne donne aucun accès aux coordonnées bancaires. La page bancaire dédiée est protégée par la capacité bancaire et n’exige pas `employees.view` ; à l’inverse, les capacités bancaires seules ne donnent accès ni à la liste ni à la fiche personnelle. La suppression (`delete`) est toujours refusée par les policies.
+Les capacités bancaires restent distinctes des capacités générales : disposer de `employees.view` / `employees.update` ne donne aucun accès aux coordonnées bancaires. La page bancaire dédiée est protégée par la capacité bancaire et n’exige pas `employees.view` ; à l’inverse, les capacités bancaires seules ne donnent accès ni à la liste ni à la fiche personnelle. La suppression (`delete`) est toujours refusée par les policies.
 
-**Blocage RC-1** : les profils Administrateur technique, Direction et Salarié ainsi que leurs permissions ne sont pas définis dans le socle (RC-1 ouvert). Aucun mapping de profils n’a été inventé. L’intégration attendue consiste à définir ces capacités dans le système d’autorisation RC-1 en respectant le besoin d’en connaître ; les policies et contrôles serveur existants s’appliqueront alors sans refonte.
+Les contrôles d’autorisation sont exécutés côté serveur par les policies, les actions métier et les contrôles Filament. Les tests utilisent les profils et permissions persistés réels (Direction, Administrateur technique, Salarié) ; aucun contournement par `Gate::define()` n’est utilisé pour simuler un droit. Voir [`docs/authorization.md`](authorization.md) pour le mécanisme complet.
 
-**Protection des données personnelles (point ouvert RC-1)** : `employees.view` autorise aujourd’hui à la fois la consultation générale de la liste et la consultation détaillée de la fiche (identité, coordonnées personnelles, situation personnelle). Aucune nouvelle capacité `Gate` n’a été inventée dans RC-36 : la distinction éventuelle entre consultation générale et consultation des informations personnelles détaillées devra être définie dans RC-1, puis appliquée dans `EmployeePolicy` et les vues Filament concernées. En attendant, les policies restent fermées par défaut et aucun système d’autorisation parallèle n’est créé.
+**Périmètre individuel** : `employees.view` reste la permission globale de consultation. Le profil Direction la possède et n’est jamais limité à un éventuel dossier associé à son compte. Le profil `employee` possède uniquement `employees.self.view` et jamais `employees.view`. `EmployeePolicy::view()` autorise un salarié uniquement si la permission `employees.self.view` est active et si `employee.user_id` correspond à son compte authentifié ; sans association, l’accès est refusé. Les modifications, la désactivation et les données bancaires restent exclusivement globales : aucune permission `employees.self.update` ni capacité bancaire personnelle n’existe. `EmployeeBuilder::visibleTo(User $user)` applique explicitement le périmètre (`employees.view` → tous, `employees.self.view` → son seul `user_id`, sinon aucun résultat), sans scope Eloquent global susceptible de masquer les données à la Direction.
 
 ## 4. Audit et historique
 
@@ -121,6 +127,10 @@ La ressource `EmployeeResource` est découverte automatiquement dans `app/Domain
 - **Coordonnées bancaires** (`ManageEmployeeBankDetails`, route `/{record}/bank-details`) : page séparée, accessible avec la capacité de consultation bancaire sans exiger `employees.view`. Sans la capacité de modification, les champs sont désactivés et l’action d’enregistrement absente ; la sauvegarde appelle toujours `UpdateEmployeeBankDetails`, qui contrôle à nouveau l’autorisation côté serveur.
 - **Désactivation** : action Filament `deactivate` autorisée par policy et déléguée à `DeactivateEmployee` ; aucune action de suppression n’est exposée.
 
+### Espace Salarié
+
+Le panel Salarié (`/employee`) contient la page en lecture seule `/employee/mon-dossier` (`App\Domains\Employees\Filament\Portal\Pages\EmployeeProfile`), enregistrée explicitement dans `EmployeePanelProvider` et donc absente du panel Administration. Elle exige `employees.self.view` via `EmployeePolicy::viewOwnProfile`, récupère uniquement l’`Employee` associé à l’utilisateur authentifié sans accepter d’identifiant depuis l’URL ou le navigateur, n’affiche aucune donnée bancaire et affiche un état explicite lorsqu’aucun dossier n’est associé. Aucune modification personnelle n’est possible au LOT 5.
+
 Les règles métier et validations ne sont pas dupliquées dans les composants Filament : les pages délèguent aux actions serveur.
 
 **Données sensibles et journalisation** : le domaine n’écrit aucune valeur IBAN/BIC dans les logs applicatifs et les requêtes SQL utilisent les valeurs chiffrées par les casts. Les valeurs bancaires en clair ne sont chargées dans l’état du formulaire Livewire que pour les utilisateurs autorisés à consulter ou modifier la page bancaire dédiée ; aucun mécanisme de debug ne doit journaliser cet état.
@@ -131,8 +141,11 @@ Les tests du domaine sont dans `tests/Feature/Employees/` :
 
 - `EmployeeNumberAndLifecycleTest` : création sans compte utilisateur, séquence `0001`/`0002`/`0003`, passage à `10000`, unicité en base, immutabilité (`save()`, `saveQuietly()`, mise à jour de masse), refus du générateur hors transaction, rollback de séquence en cas d’échec, verrouillage SQL MySQL, conservation du dossier et des coordonnées après désactivation, refus de suppression physique et événement de désactivation unique ;
 - `EmployeeManagementTest` : validation serveur, rejet du matricule manuel, mise à jour administrative, absence d’événement sans changement réel, rechargement de l’état en base, absence puis ajout des coordonnées bancaires, chiffrement/hygiène de sérialisation, `employee_id` non assignable en masse, unicité bancaire, validation bancaire, refus des accès non autorisés, capacités bancaires distinctes, protection des données personnelles en sérialisation, absence de journalisation IBAN/BIC en clair, événements d’audit ;
-- `EmployeeAuthorizationTest` : policies fermées par défaut, capacités distinctes, refus HTTP 403 des routes Filament non autorisées, page bancaire protégée, capacités bancaires seules sans accès aux données personnelles ;
-- `EmployeeFilamentResourceTest` : découverte de la ressource, liste/recherche sans fuite bancaire, création via action et matricule automatique, consultation/modification, action de désactivation sans suppression, page bancaire en consultation seule ou modification.
+- `EmployeeAuthorizationTest` : refus par défaut, capacités bancaires distinctes, permissions réelles des profils Direction / Administrateur technique / Salarié, refus HTTP 403 des routes Filament non autorisées, page bancaire protégée, capacités bancaires seules sans accès aux données personnelles ;
+- `EmployeeFilamentResourceTest` : découverte de la ressource, liste/recherche sans fuite bancaire, création via action et matricule automatique, consultation/modification, action de désactivation sans suppression, page bancaire en consultation seule ou modification ;
+- `EmployeeUserAssociationTest` : relations `User::employee()` / `Employee::user()`, association facultative, unicité et clé étrangère, `nullOnDelete`, refus des mises à jour de masse et payloads `user_id`, périmètre `EmployeeAccountManager` (permission, doublons, utilisateur inexistant, transaction, absence de changement de profil) ;
+- `EmployeePersonalScopeTest` : permission `employees.self.view`, consultation exclusive de son dossier, refus des accès horizontaux et actions serveur directes, salarié sans dossier, salarié sans permission, Direction non limitée, Administrateur technique sans droit métier, scope `visibleTo()` et requête de ressource ;
+- `EmployeeUserMigrationTest` : migration additive `employees.user_id`, rollback SQLite en mémoire et conservation des utilisateurs et salariés existants.
 
 Commandes de vérification :
 
@@ -144,11 +157,12 @@ vendor\bin\pint --test
 
 ## 7. Points ouverts et limites
 
-- Intégration des capacités d’autorisation à définir dans RC-1 ; en attendant, les policies refusent tout accès.
-- Séparation éventuelle entre consultation générale et consultation des informations personnelles détaillées à définir dans RC-1 ; `employees.view` couvre encore les deux aujourd’hui.
+- Aucune capacité `employees.self.update`, aucune modification personnelle et aucune permission bancaire personnelle ne sont définies au LOT 5 ; toute évolution nécessitera une décision de ticket explicite et un périmètre de champs validé.
 - Persistance d’audit via le service partagé `Audit` à brancher quand il sera disponible ; les événements d’audit sont prêts et testés.
 - Affichage éventuel des informations professionnelles via un contrat public `Contracts/*Query` à créer dans RC-17 / RC-37 ; aucune donnée contractuelle n’est dupliquée dans `employees`.
-- Lien salarié / compte utilisateur et cycle de vie des comptes laissés hors périmètre RC-36 (RC-16).
+- L’association `User` / `Employee` est gérée par le service `EmployeeAccountManager`, sans interface d’administration dans Filament au LOT 5 ; la gestion administrative des habilitations relève du LOT 6.
+- La migration `employees.user_id` a été vérifiée sur SQLite `:memory:` (up/down et conservation des lignes). Sa validation d’exécution sur MariaDB/MySQL réel reste à effectuer ; le type `foreignId`, l’index unique nullable et `nullOnDelete()` sont compatibles avec la cible MariaDB.
+- Concurrence réelle de l’association `EmployeeAccountManager` et du verrouillage `lockForUpdate()` à valider sur MariaDB/MySQL ; les tests vérifient la transaction, les refus applicatifs, la contrainte unique et la clé étrangère sur SQLite.
 - Concurrence réelle du verrouillage `lockForUpdate()` à valider sur MariaDB/MySQL en dehors de SQLite `:memory:`.
 - Validation des migrations et du chiffrement sur la MariaDB de l’environnement cible encore à effectuer ; la migration additive a été vérifiée localement sur SQLite et MySQL 8.4.11.
 - Migration additive `2026_12_21_000001_replace_employee_bank_details_foreign_key.php` créée et testée sur SQLite et MySQL 8.4.11 : conservation des données vérifiée lors des opérations `up()` et `down()` et refus de suppression d’un salarié possédant des coordonnées bancaires vérifié sous `RESTRICT`. Elle n’a pas encore été exécutée sur le staging ; sa validation sur la MariaDB de l’environnement cible reste à effectuer. Les requêtes SQL directes ou via le Query Builder de base restent hors de la protection Eloquent pour la suppression et la modification du matricule.
