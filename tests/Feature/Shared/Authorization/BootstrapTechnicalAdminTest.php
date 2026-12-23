@@ -21,6 +21,7 @@ class BootstrapTechnicalAdminTest extends TestCase
     {
         parent::setUp();
 
+        $this->rollBackOpenDatabaseTransactions();
         $this->seed(AuthorizationSeeder::class);
     }
 
@@ -126,7 +127,7 @@ class BootstrapTechnicalAdminTest extends TestCase
 
         $this->assertTrue($roleLockSeen);
         $this->assertNotNull($transactionLevel);
-        $this->assertGreaterThan(1, $transactionLevel);
+        $this->assertSame(1, $transactionLevel);
         $this->assertSame($this->technicalAdminRoleId(), $target->fresh()?->role_id);
     }
 

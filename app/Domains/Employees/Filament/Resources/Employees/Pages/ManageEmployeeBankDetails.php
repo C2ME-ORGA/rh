@@ -8,6 +8,9 @@ use App\Domains\Employees\Models\Employee;
 use App\Domains\Employees\Models\EmployeeBankDetails;
 use App\Domains\Employees\Services\EmployeeValidator;
 use App\Models\User;
+use App\Shared\Audit\Contracts\AuditLogger;
+use App\Shared\Audit\Data\AuditEventData;
+use App\Shared\Audit\Enums\AuditActorType;
 use Filament\Actions\Action;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
@@ -49,7 +52,14 @@ class ManageEmployeeBankDetails extends Page
         $this->record = $this->resolveRecord($record);
 
         $this->authorizeBankAccess();
-        $this->fillForm();
+
+        $bankDetails = $this->bankDetails();
+
+        if ($bankDetails->exists) {
+            $this->recordSensitiveDataAccess($bankDetails);
+        }
+
+        $this->fillForm($bankDetails);
     }
 
     public function hydrate(): void
@@ -170,14 +180,34 @@ class ManageEmployeeBankDetails extends Page
         ];
     }
 
-    protected function fillForm(): void
+    protected function fillForm(?EmployeeBankDetails $bankDetails = null): void
     {
-        $bankDetails = $this->bankDetails();
+        $bankDetails ??= $this->bankDetails();
 
         $this->form->fill([
             'iban' => $bankDetails->iban,
             'bic' => $bankDetails->bic,
         ]);
+    }
+
+    protected function recordSensitiveDataAccess(EmployeeBankDetails $bankDetails): void
+    {
+        $actor = Auth::user();
+
+        abort_unless($actor instanceof User, 403);
+
+        app(AuditLogger::class)->record(new AuditEventData(
+            action: 'sensitive_data.accessed',
+            actorType: AuditActorType::User,
+            actorId: (int) $actor->getKey(),
+            subjectType: EmployeeBankDetails::class,
+            subjectId: (int) $bankDetails->getKey(),
+            ipAddress: request()->ip(),
+            properties: [
+                'source' => 'web',
+                'operation' => 'read',
+            ],
+        ));
     }
 
     protected function authorizeBankAccess(): void
