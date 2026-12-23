@@ -9,11 +9,17 @@ use App\Shared\Audit\Exceptions\AuditConfigurationException;
 use App\Shared\Audit\Models\AuditActivity;
 use App\Shared\Audit\Models\Builders\AuditActivityBuilder;
 use App\Shared\Audit\Models\Query\AuditQueryBuilder;
+use App\Shared\Audit\Services\AuditWriteScope;
+use Illuminate\Contracts\Container\BindingResolutionException;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
 use LogicException;
+use ReflectionClass;
+use ReflectionMethod;
+use RuntimeException;
 use Spatie\Activitylog\Actions\CleanActivityLogAction;
 use Spatie\Activitylog\Actions\LogActivityAction;
 use Spatie\Activitylog\Models\Activity;
@@ -119,6 +125,232 @@ class AuditInsertionSecurityTest extends TestCase
         });
 
         $this->assertDatabaseCount('activity_log', 0);
+    }
+
+    public function test_dynamic_container_resolution_cannot_open_a_write_capacity(): void
+    {
+        $reflection = new ReflectionClass(AuditWriteScope::class);
+
+        $this->assertTrue($reflection->isFinal());
+        $this->assertFalse($reflection->isInstantiable());
+        $this->assertSame([], $reflection->getMethods(ReflectionMethod::IS_PUBLIC));
+        $this->assertFalse(method_exists(AuditWriteScope::class, 'run'));
+        $this->assertFalse($this->app->bound(AuditWriteScope::class));
+
+        $caught = null;
+
+        try {
+            $this->app->make(AuditWriteScope::class);
+
+            $this->fail('AuditWriteScope ne doit pas pouvoir être résolu par le conteneur.');
+        } catch (BindingResolutionException $exception) {
+            $caught = $exception;
+        }
+
+        $this->assertInstanceOf(BindingResolutionException::class, $caught);
+
+        $attributes = $this->validActivityAttributes();
+
+        $this->assertInsertionRejected(function () use ($attributes): void {
+            $activity = new AuditActivity;
+            $activity->forceFill($attributes);
+            $activity->save();
+        });
+
+        $this->assertDatabaseCount('activity_log', 0);
+
+        $this->logger()->record(new AuditEventData(
+            action: 'user.created',
+            actorType: AuditActorType::System,
+        ));
+
+        $this->assertDatabaseCount('activity_log', 1);
+    }
+
+    public function test_direct_custom_query_builder_insertion_is_refused(): void
+    {
+        $attributes = $this->validActivityAttributes();
+        $queryBuilder = AuditActivity::query()->getQuery();
+
+        $this->assertInstanceOf(AuditQueryBuilder::class, $queryBuilder);
+        $this->assertInsertionRejected(fn () => $queryBuilder->insert($attributes));
+        $this->assertInsertionRejected(fn () => $queryBuilder->insertGetId($attributes));
+        $this->assertInsertionRejected(fn () => $queryBuilder->insertOrIgnore($attributes));
+        $this->assertInsertionRejected(fn () => AuditActivity::query()->toBase()->insertGetId($attributes));
+
+        $this->assertDatabaseCount('activity_log', 0);
+
+        $this->logger()->record(new AuditEventData(
+            action: 'user.created',
+            actorType: AuditActorType::System,
+        ));
+
+        $this->assertDatabaseCount('activity_log', 1);
+    }
+
+    public function test_another_activity_instance_cannot_use_an_active_authorization(): void
+    {
+        $attempted = false;
+        $caught = null;
+        $eventName = 'eloquent.creating: '.AuditActivity::class;
+        $attributes = $this->validActivityAttributes();
+
+        Event::listen($eventName, function (AuditActivity $activity) use (&$attempted, &$caught, $attributes): void {
+            if ($attempted) {
+                return;
+            }
+
+            $attempted = true;
+            $other = new AuditActivity;
+            $other->forceFill($attributes);
+
+            try {
+                $other->save();
+            } catch (LogicException $exception) {
+                $caught = $exception;
+            }
+        });
+
+        try {
+            $this->logger()->record(new AuditEventData(
+                action: 'user.created',
+                actorType: AuditActorType::System,
+            ));
+        } finally {
+            Event::forget($eventName);
+        }
+
+        $this->assertTrue($attempted);
+        $this->assertInstanceOf(LogicException::class, $caught);
+        $this->assertStringContainsString('AuditLogger', $caught->getMessage());
+        $this->assertDatabaseCount('activity_log', 1);
+    }
+
+    public function test_second_insertion_is_refused_during_the_same_capacity(): void
+    {
+        $attempted = false;
+        $caught = null;
+        $eventName = 'eloquent.created: '.AuditActivity::class;
+        $attributes = $this->validActivityAttributes();
+
+        Event::listen($eventName, function () use (&$attempted, &$caught, $attributes): void {
+            if ($attempted) {
+                return;
+            }
+
+            $attempted = true;
+
+            try {
+                AuditActivity::query()->insertGetId($attributes);
+            } catch (LogicException $exception) {
+                $caught = $exception;
+            }
+        });
+
+        try {
+            $this->logger()->record(new AuditEventData(
+                action: 'user.created',
+                actorType: AuditActorType::System,
+            ));
+        } finally {
+            Event::forget($eventName);
+        }
+
+        $this->assertTrue($attempted);
+        $this->assertInstanceOf(LogicException::class, $caught);
+        $this->assertStringContainsString('Audit', $caught->getMessage());
+        $this->assertDatabaseCount('activity_log', 1);
+
+        $this->logger()->record(new AuditEventData(
+            action: 'user.updated',
+            actorType: AuditActorType::System,
+        ));
+
+        $this->assertDatabaseCount('activity_log', 2);
+    }
+
+    public function test_nested_write_capacity_opening_is_refused(): void
+    {
+        $attempted = false;
+        $caught = null;
+        $eventName = 'eloquent.creating: '.AuditActivity::class;
+
+        Event::listen($eventName, function () use (&$attempted, &$caught): void {
+            if ($attempted) {
+                return;
+            }
+
+            $attempted = true;
+
+            try {
+                $this->logger()->record(new AuditEventData(
+                    action: 'user.nested',
+                    actorType: AuditActorType::System,
+                ));
+            } catch (LogicException $exception) {
+                $caught = $exception;
+            }
+        });
+
+        try {
+            $this->logger()->record(new AuditEventData(
+                action: 'user.created',
+                actorType: AuditActorType::System,
+            ));
+        } finally {
+            Event::forget($eventName);
+        }
+
+        $this->assertTrue($attempted);
+        $this->assertInstanceOf(LogicException::class, $caught);
+        $this->assertStringContainsString('imbriquées', $caught->getMessage());
+        $this->assertDatabaseCount('activity_log', 1);
+        $this->assertDatabaseHas('activity_log', ['description' => 'user.created']);
+        $this->assertDatabaseMissing('activity_log', ['description' => 'user.nested']);
+    }
+
+    public function test_exception_thrown_during_insertion_leaves_no_active_authorization(): void
+    {
+        $caught = null;
+        $eventName = 'eloquent.creating: '.AuditActivity::class;
+        $attributes = $this->validActivityAttributes();
+
+        Event::listen($eventName, function (): never {
+            throw new RuntimeException('Simulated insertion exception');
+        });
+
+        try {
+            try {
+                $this->logger()->record(new AuditEventData(
+                    action: 'user.created',
+                    actorType: AuditActorType::System,
+                ));
+
+                $this->fail('L’exception d’insertion doit être propagée.');
+            } catch (RuntimeException $exception) {
+                $caught = $exception;
+            }
+        } finally {
+            Event::forget($eventName);
+        }
+
+        $this->assertInstanceOf(RuntimeException::class, $caught);
+        $this->assertSame('Simulated insertion exception', $caught->getMessage());
+        $this->assertDatabaseCount('activity_log', 0);
+
+        $this->assertInsertionRejected(function () use ($attributes): void {
+            $activity = new AuditActivity;
+            $activity->forceFill($attributes);
+            $activity->save();
+        });
+        $this->assertInsertionRejected(fn () => AuditActivity::query()->insertGetId($attributes));
+
+        $this->logger()->record(new AuditEventData(
+            action: 'user.created',
+            actorType: AuditActorType::System,
+        ));
+
+        $this->assertDatabaseCount('activity_log', 1);
     }
 
     public function test_audit_logger_insertion_works(): void

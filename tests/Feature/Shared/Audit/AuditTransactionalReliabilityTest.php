@@ -691,6 +691,9 @@ class AuditTransactionalReliabilityTest extends TestCase
             ),
         );
         $this->assertFalse($context->isActive());
+        $this->assertDatabaseCount('activity_log', 1);
+
+        $businessFailure = null;
 
         try {
             $this->manager()->run(
@@ -705,10 +708,14 @@ class AuditTransactionalReliabilityTest extends TestCase
                 ),
                 failureEvent: $this->failureEvent(),
             );
-        } catch (RuntimeException) {
-            // Expected.
+        } catch (RuntimeException $exception) {
+            $businessFailure = $exception;
         }
+        $this->assertInstanceOf(RuntimeException::class, $businessFailure);
+        $this->assertSame('Business failure for context closure', $businessFailure->getMessage());
         $this->assertFalse($context->isActive());
+        $this->assertDatabaseCount('users', 1);
+        $this->assertDatabaseCount('activity_log', 2);
 
         $duplicateUuid = (string) Str::uuid();
         $this->logger()->record(new AuditEventData(
@@ -716,6 +723,9 @@ class AuditTransactionalReliabilityTest extends TestCase
             actorType: AuditActorType::System,
             eventUuid: $duplicateUuid,
         ));
+        $this->assertDatabaseCount('activity_log', 3);
+
+        $auditWriteFailure = null;
 
         try {
             $this->manager()->run(
@@ -728,10 +738,15 @@ class AuditTransactionalReliabilityTest extends TestCase
                     eventUuid: $duplicateUuid,
                 ),
             );
-        } catch (QueryException) {
-            // Expected audit write failure.
+        } catch (QueryException $exception) {
+            $auditWriteFailure = $exception;
         }
+        $this->assertInstanceOf(QueryException::class, $auditWriteFailure);
         $this->assertFalse($context->isActive());
+        $this->assertDatabaseCount('users', 1);
+        $this->assertDatabaseCount('activity_log', 3);
+
+        $businessFailureWithFailingAudit = null;
 
         try {
             $this->manager()->run(
@@ -744,25 +759,41 @@ class AuditTransactionalReliabilityTest extends TestCase
                 ),
                 failureEvent: $this->failureEvent(eventUuid: $duplicateUuid),
             );
-        } catch (RuntimeException) {
-            // Expected.
+        } catch (RuntimeException $exception) {
+            $businessFailureWithFailingAudit = $exception;
         }
+        $this->assertInstanceOf(RuntimeException::class, $businessFailureWithFailingAudit);
+        $this->assertSame('Business failure with failing failure audit', $businessFailureWithFailingAudit->getMessage());
         $this->assertFalse($context->isActive());
+        $this->assertDatabaseCount('users', 1);
+        $this->assertDatabaseCount('activity_log', 3);
+
+        $refusedFailureEvent = $this->failureEvent();
+        $refusedFailureException = null;
 
         DB::connection()->beginTransaction();
 
         try {
-            $this->manager()->recordFailure($this->failureEvent());
-        } catch (AuditTransactionException) {
-            // Expected refusal inside an active transaction.
+            $this->manager()->recordFailure($refusedFailureEvent);
+        } catch (AuditTransactionException $exception) {
+            $refusedFailureException = $exception;
         } finally {
+            $this->assertSame(1, DB::connection()->transactionLevel());
+            $this->assertDatabaseCount('activity_log', 3);
+            $this->assertDatabaseMissing('activity_log', ['event_uuid' => $refusedFailureEvent->eventUuid]);
             DB::connection()->rollBack();
         }
+
+        $this->assertInstanceOf(AuditTransactionException::class, $refusedFailureException);
+        $this->assertStringContainsString('recordFailure()', $refusedFailureException->getMessage());
         $this->assertFalse($context->isActive());
+        $this->assertSame(0, DB::connection()->transactionLevel());
+        $this->assertDatabaseMissing('activity_log', ['event_uuid' => $refusedFailureEvent->eventUuid]);
 
         $this->manager()->recordFailure($this->failureEvent());
         $this->assertFalse($context->isActive());
         $this->assertSame(0, DB::connection()->transactionLevel());
+        $this->assertDatabaseCount('activity_log', 4);
     }
 
     public function test_failure_event_never_contains_the_business_exception_message(): void

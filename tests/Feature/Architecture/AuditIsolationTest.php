@@ -190,7 +190,6 @@ class AuditIsolationTest extends TestCase
         $allowedPaths = array_map(
             fn (string $path): string => $this->normalizePath(base_path($path)),
             [
-                'app/Shared/Audit/Providers/AuditServiceProvider.php',
                 'app/Shared/Audit/Services/SpatieAuditLogger.php',
                 'app/Shared/Audit/Models/AuditActivity.php',
                 'app/Shared/Audit/Models/Builders/AuditActivityBuilder.php',
@@ -237,10 +236,29 @@ class AuditIsolationTest extends TestCase
             'AuditWriteScope',
             (string) file_get_contents(app_path('Shared/Audit/Services/SpatieAuditLogger.php')),
         );
+        $this->assertStringNotContainsString(
+            'AuditWriteScope',
+            (string) file_get_contents(app_path('Shared/Audit/Providers/AuditServiceProvider.php')),
+        );
     }
 
     public function test_audit_production_code_does_not_use_debug_backtrace(): void
     {
+        $sample = <<<'PHP'
+            <?php
+            debug_backtrace();
+            \debug_backtrace();
+            namespace\debug_backtrace();
+            Foo\debug_backtrace();
+            \Foo\debug_backtrace();
+            PHP;
+
+        $this->assertCount(
+            5,
+            $this->debugBacktraceCallsInCode($sample),
+            'La détection tokenizer doit couvrir les appels simples et qualifiés.',
+        );
+
         $violations = [];
         $files = Finder::create()
             ->files()
@@ -256,14 +274,98 @@ class AuditIsolationTest extends TestCase
                 continue;
             }
 
-            foreach (token_get_all($code) as $token) {
-                if (is_array($token) && $token[0] === T_STRING && $token[1] === 'debug_backtrace') {
-                    $violations[] = "debug_backtrace() encore présent dans {$path}";
-                }
+            foreach ($this->debugBacktraceCallsInCode($code) as $call) {
+                $violations[] = "debug_backtrace() encore présent dans {$path} ({$call})";
             }
         }
 
         $this->assertSame([], $violations, implode(PHP_EOL, $violations));
+    }
+
+    public function test_audit_producers_only_reference_public_audit_namespaces(): void
+    {
+        $extractor = new PhpReferenceExtractor;
+        $producerPaths = [
+            'app/Listeners/AuditAuthenticationListener.php',
+            'app/Models/User.php',
+            'app/Support/Filament/Auth/AuditLogin.php',
+            'app/Shared/Authorization/Services/RoleAssignmentService.php',
+            'app/Shared/Authorization/Services/BootstrapTechnicalAdminService.php',
+            'app/Domains/Employees/Actions/UpdateEmployeeBankDetails.php',
+            'app/Domains/Employees/Filament/Resources/Employees/Pages/ManageEmployeeBankDetails.php',
+        ];
+        $allowedAuditPrefixes = [
+            'App\\Shared\\Audit\\Contracts\\',
+            'App\\Shared\\Audit\\Data\\',
+            'App\\Shared\\Audit\\Enums\\',
+        ];
+        $violations = [];
+
+        foreach ($producerPaths as $relativePath) {
+            $path = base_path($relativePath);
+
+            foreach ($extractor->referencesInFile($path, 'App\\Shared\\Audit') as $reference) {
+                $allowed = false;
+
+                foreach ($allowedAuditPrefixes as $prefix) {
+                    if (str_starts_with($reference, $prefix)) {
+                        $allowed = true;
+
+                        break;
+                    }
+                }
+
+                if (! $allowed) {
+                    $violations[] = "Référence Audit interne interdite {$reference} dans {$relativePath}";
+                }
+            }
+
+            foreach ($extractor->referencesInFile($path, 'Spatie\\Activitylog') as $reference) {
+                $violations[] = "Référence Spatie interdite {$reference} dans {$relativePath}";
+            }
+
+            $contents = file_get_contents($path);
+
+            if ($contents !== false && str_contains($contents, 'activity_log')) {
+                $violations[] = "Table activity_log référencée directement dans {$relativePath}";
+            }
+        }
+
+        $this->assertSame([], $violations, implode(PHP_EOL, $violations));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function debugBacktraceCallsInCode(string $code): array
+    {
+        $calls = [];
+
+        foreach (token_get_all($code) as $token) {
+            if (! is_array($token)) {
+                continue;
+            }
+
+            [$id, $text] = $token;
+
+            if ($id === T_STRING && strtolower($text) === 'debug_backtrace') {
+                $calls[] = $text;
+
+                continue;
+            }
+
+            if (! in_array($id, [T_NAME_FULLY_QUALIFIED, T_NAME_QUALIFIED, T_NAME_RELATIVE], true)) {
+                continue;
+            }
+
+            $normalized = strtolower(ltrim($text, '\\'));
+
+            if ($normalized === 'debug_backtrace' || str_ends_with($normalized, '\\debug_backtrace')) {
+                $calls[] = $text;
+            }
+        }
+
+        return $calls;
     }
 
     private function normalizePath(string $path): string

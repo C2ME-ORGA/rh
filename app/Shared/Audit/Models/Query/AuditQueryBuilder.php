@@ -56,7 +56,7 @@ final class AuditQueryBuilder extends Builder
             AuditWriteScope::class,
         );
 
-        if (! $consume instanceof Closure || ! $consume()) {
+        if (! $consume()) {
             $this->deny('insertGetId');
         }
 

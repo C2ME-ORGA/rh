@@ -15,7 +15,6 @@ use App\Shared\Audit\Support\AuditUuid;
 use Carbon\Carbon;
 use Closure;
 use Illuminate\Support\Collection;
-use LogicException;
 
 final class SpatieAuditLogger implements AuditLogger
 {
@@ -76,14 +75,18 @@ final class SpatieAuditLogger implements AuditLogger
     private static function runAuthorizedWrite(AuditActivity $activity, Closure $callback): mixed
     {
         $execute = Closure::bind(
-            static fn (AuditActivity $activity, Closure $callback): mixed => AuditWriteScope::execute($activity, $callback),
+            static function (AuditActivity $activity, Closure $callback): mixed {
+                AuditWriteScope::begin($activity);
+
+                try {
+                    return $callback();
+                } finally {
+                    AuditWriteScope::end();
+                }
+            },
             null,
             AuditWriteScope::class,
         );
-
-        if (! $execute instanceof Closure) {
-            throw new LogicException('Impossible d’ouvrir la capacité interne d’écriture Audit.');
-        }
 
         return $execute($activity, $callback);
     }

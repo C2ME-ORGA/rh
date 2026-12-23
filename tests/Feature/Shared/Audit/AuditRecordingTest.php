@@ -13,6 +13,7 @@ use App\Shared\Audit\Models\AuditActivity;
 use App\Shared\Audit\Support\AuditContext;
 use Carbon\Carbon;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
@@ -417,5 +418,219 @@ class AuditRecordingTest extends TestCase
         $this->assertSame('user.created', $activity->description);
         $this->assertSame('api', $activity->getProperty('source'));
         $this->assertSame('system', $activity->getProperty('actor_type'));
+    }
+
+    public function test_causer_user_relation_resolves_only_consistent_user_actors(): void
+    {
+        $actor = User::factory()->create(['name' => 'Acteur Valide']);
+        $actorId = (int) $actor->getKey();
+        $canonicalCauserType = (new User)->getMorphClass();
+
+        $event = new AuditEventData(
+            action: 'user.created',
+            actorType: AuditActorType::User,
+            actorId: $actorId,
+        );
+        $this->logger()->record($event);
+
+        $validEvent = AuditActivity::query()->where('event_uuid', $event->eventUuid)->firstOrFail();
+
+        $this->assertTrue($validEvent->hasConsistentUserCauserIdentity());
+        $this->assertInstanceOf(User::class, $validEvent->causerUser);
+        $this->assertSame($actorId, (int) $validEvent->causerUser->getKey());
+        $this->assertInstanceOf(User::class, $validEvent->causerUser()->first());
+
+        $eagerValidEvent = AuditActivity::query()
+            ->with('causerUser')
+            ->findOrFail($validEvent->getKey());
+
+        $this->assertTrue($eagerValidEvent->hasConsistentUserCauserIdentity());
+        $this->assertInstanceOf(User::class, $eagerValidEvent->getRelation('causerUser'));
+        $this->assertSame($actorId, (int) $eagerValidEvent->getRelation('causerUser')->getKey());
+
+        $this->logger()->record(new AuditEventData(
+            action: 'system.synchronized',
+            actorType: AuditActorType::System,
+        ));
+        $this->logger()->record(new AuditEventData(
+            action: 'authentication.login_failed',
+            actorType: AuditActorType::Anonymous,
+        ));
+
+        $systemEvent = AuditActivity::query()
+            ->where('properties->actor_type', AuditActorType::System->value)
+            ->firstOrFail();
+        $anonymousEvent = AuditActivity::query()
+            ->where('properties->actor_type', AuditActorType::Anonymous->value)
+            ->firstOrFail();
+
+        foreach ([$systemEvent, $anonymousEvent] as $nonUserEvent) {
+            $this->assertFalse($nonUserEvent->hasConsistentUserCauserIdentity());
+            $this->assertNull($nonUserEvent->causerUser);
+            $this->assertNull($nonUserEvent->causerUser()->first());
+        }
+
+        $inconsistentEvents = [
+            $this->insertRawAuditRow(
+                action: 'system.with_causer',
+                causerType: $canonicalCauserType,
+                causerId: $actorId,
+                properties: [
+                    'actor_type' => AuditActorType::System->value,
+                    'outcome' => AuditOutcome::Success->value,
+                    'failure_reason' => null,
+                    'ip_address' => null,
+                ],
+            ),
+            $this->insertRawAuditRow(
+                action: 'anonymous.with_causer',
+                causerType: $canonicalCauserType,
+                causerId: $actorId,
+                properties: [
+                    'actor_type' => AuditActorType::Anonymous->value,
+                    'outcome' => AuditOutcome::Success->value,
+                    'failure_reason' => null,
+                    'ip_address' => null,
+                ],
+            ),
+            $this->insertRawAuditRow(
+                action: 'user.unknown_morph_type',
+                causerType: 'unknown_historical_morph_type',
+                causerId: $actorId,
+                properties: [
+                    'actor_type' => AuditActorType::User->value,
+                    'outcome' => AuditOutcome::Success->value,
+                    'failure_reason' => null,
+                    'ip_address' => null,
+                ],
+            ),
+            $this->insertRawAuditRow(
+                action: 'user.missing_causer_id',
+                causerType: $canonicalCauserType,
+                causerId: null,
+                properties: [
+                    'actor_type' => AuditActorType::User->value,
+                    'outcome' => AuditOutcome::Success->value,
+                    'failure_reason' => null,
+                    'ip_address' => null,
+                ],
+            ),
+            $this->insertRawAuditRow(
+                action: 'user.missing_actor_type',
+                causerType: $canonicalCauserType,
+                causerId: $actorId,
+                properties: [],
+            ),
+        ];
+
+        foreach ($inconsistentEvents as $inconsistentEvent) {
+            $this->assertFalse($inconsistentEvent->hasConsistentUserCauserIdentity());
+            $this->assertNull($inconsistentEvent->causerUser);
+            $this->assertNull($inconsistentEvent->causerUser()->first());
+
+            $inconsistentEvent->setRelation('causerUser', $actor);
+            $this->assertNull($inconsistentEvent->getRelation('causerUser'));
+            $inconsistentEvent->setRelations(['causerUser' => $actor]);
+            $this->assertNull($inconsistentEvent->getRelation('causerUser'));
+
+            $eagerEvent = AuditActivity::query()
+                ->with('causerUser')
+                ->findOrFail($inconsistentEvent->getKey());
+
+            $this->assertFalse($eagerEvent->hasConsistentUserCauserIdentity());
+            $this->assertNull($eagerEvent->getRelation('causerUser'));
+            $this->assertNull($eagerEvent->causerUser);
+        }
+
+        $deletedActorEventData = new AuditEventData(
+            action: 'user.deleted',
+            actorType: AuditActorType::User,
+            actorId: $actorId,
+        );
+        $this->logger()->record($deletedActorEventData);
+        $deletedActorEvent = AuditActivity::query()
+            ->where('event_uuid', $deletedActorEventData->eventUuid)
+            ->firstOrFail();
+
+        $actor->delete();
+
+        $this->assertTrue($deletedActorEvent->hasConsistentUserCauserIdentity());
+        $this->assertNull($deletedActorEvent->causerUser);
+        $this->assertNull($deletedActorEvent->causerUser()->first());
+    }
+
+    public function test_causer_user_relation_does_not_resolve_events_after_a_morph_map_change(): void
+    {
+        $previousMorphMap = Relation::morphMap();
+
+        try {
+            Relation::morphMap(['user_actor' => User::class]);
+
+            $actor = User::factory()->create(['name' => 'Acteur Morph Map']);
+            $actorId = (int) $actor->getKey();
+            $event = new AuditEventData(
+                action: 'user.created',
+                actorType: AuditActorType::User,
+                actorId: $actorId,
+            );
+
+            $this->logger()->record($event);
+
+            $activity = AuditActivity::query()
+                ->where('event_uuid', $event->eventUuid)
+                ->firstOrFail();
+
+            $this->assertSame('user_actor', $activity->causer_type);
+            $this->assertTrue($activity->hasConsistentUserCauserIdentity());
+            $this->assertInstanceOf(User::class, $activity->causerUser);
+        } finally {
+            Relation::morphMap($previousMorphMap, false);
+        }
+
+        $historicalActivity = AuditActivity::query()
+            ->where('event_uuid', $event->eventUuid)
+            ->firstOrFail();
+        $eagerHistoricalActivity = AuditActivity::query()
+            ->with('causerUser')
+            ->findOrFail($historicalActivity->getKey());
+
+        $this->assertSame('user_actor', $historicalActivity->causer_type);
+        $this->assertFalse($historicalActivity->hasConsistentUserCauserIdentity());
+        $this->assertNull($historicalActivity->causerUser);
+        $this->assertNull($historicalActivity->causerUser()->first());
+        $this->assertNull($eagerHistoricalActivity->getRelation('causerUser'));
+    }
+
+    /**
+     * @param  array<string, mixed>  $properties
+     */
+    private function insertRawAuditRow(
+        string $action,
+        ?string $causerType,
+        ?int $causerId,
+        array $properties,
+    ): AuditActivity {
+        $eventUuid = (string) Str::uuid();
+        $correlationId = (string) Str::uuid();
+        $timestamp = CarbonImmutable::now()->subMinute()->format('Y-m-d H:i:s');
+
+        DB::connection()->insert(
+            'insert into activity_log (event_uuid, log_name, description, event, causer_type, causer_id, correlation_id, attribute_changes, properties, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [
+                $eventUuid,
+                'audit',
+                $action,
+                null,
+                $causerType,
+                $causerId,
+                $correlationId,
+                null,
+                json_encode($properties, JSON_THROW_ON_ERROR),
+                $timestamp,
+                $timestamp,
+            ],
+        );
+
+        return AuditActivity::query()->where('event_uuid', $eventUuid)->firstOrFail();
     }
 }

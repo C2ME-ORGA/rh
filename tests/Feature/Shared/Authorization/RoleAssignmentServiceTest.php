@@ -32,6 +32,7 @@ class RoleAssignmentServiceTest extends TestCase
     {
         parent::setUp();
 
+        $this->rollBackOpenDatabaseTransactions();
         $this->seed(AuthorizationSeeder::class);
     }
 
@@ -524,7 +525,7 @@ class RoleAssignmentServiceTest extends TestCase
         $this->service()->assign($target, SystemRole::Management);
 
         $this->assertNotNull($transactionLevel);
-        $this->assertGreaterThan(1, $transactionLevel);
+        $this->assertSame(1, $transactionLevel);
     }
 
     private function service(): RoleAssignmentService

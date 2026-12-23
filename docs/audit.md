@@ -1,4 +1,4 @@
-# Audit - socle sécurisé (RC-244, lots 1 à 3)
+# Audit - socle sécurisé (RC-244, lots 1 à 4)
 
 ## Périmètre et architecture
 
@@ -349,14 +349,21 @@ Le **seul** chemin d'écriture autorisé est :
    pour l'événement, puis sauvegarde via `AuditActivity::save()` ->
    `AuditActivityBuilder::insertGetId()` -> `AuditQueryBuilder::insertGetId()`.
 
-`AuditWriteScope` n'expose aucune méthode publique sur `AuditActivity`, ses
-builders ou les query builders pour activer l'écriture. Le modèle, le builder
-Eloquent et le query builder vérifient chacun la capacité ; le query builder
-consomme l'autorisation d'insertion une seule fois et le scope est refermé
-dans un `finally`, y compris en cas d'exception. Aucune vérification de pile
-d'appel (`debug_backtrace()`) n'est utilisée. Les classes internes Audit ne
-sont pas accessibles aux domaines, et les tests d'architecture contrôlent que
-`AuditWriteScope` n'est référencé que par les composants internes autorisés.
+`AuditWriteScope` est une classe finale `@internal`, à constructeur privé et
+sans aucune méthode publique. Elle n'est ni liée ni enregistrée dans le
+conteneur Laravel : `app(AuditWriteScope::class)` ne permet pas de l'instancier
+et aucun composant applicatif ne peut ouvrir une autorisation par une méthode
+publique. Seul `SpatieAuditLogger` ouvre la capacité via une closure liée à la
+portée protégée de la classe, pour l'instance précise d'`AuditActivity` créée
+pour l'événement. Le modèle, le builder Eloquent et le query builder ne
+disposent que des vérifications minimales (autorisation de sauvegarde pour
+l'instance exacte, autorisation d'insertion du builder, consommation unique du
+query builder) ; le query builder consomme l'autorisation une seule fois et le
+scope est refermé dans un `finally`, y compris en cas d'exception. Aucune
+vérification de pile d'appel (`debug_backtrace()`) n'est utilisée. Les classes
+internes Audit ne sont pas accessibles aux domaines, et les tests
+d'architecture contrôlent que `AuditWriteScope` n'est référencé que par les
+composants internes autorisés.
 
 ### Chemins d'écriture interdits et protections
 
@@ -436,7 +443,12 @@ doit donc pas être présentée comme effective.
 - la capacité interne `AuditWriteScope` est un mécanisme de protection
   applicatif en mémoire, limité au processus PHP et aux chemins
   Eloquent/Query Builder Laravel ; elle ne protège pas un accès SQL/PDO direct
-  ni une altération du processus ou du code interne Audit ;
+  ni une altération du processus ou du code interne Audit. En PHP, du code
+  arbitraire exécuté dans le même processus peut recourir à Reflection ou
+  `Closure::bind` pour atteindre des membres protégés ou privés : l'absence
+  d'API publique et de résolution par le conteneur supprime le contournement
+  applicatif ordinaire, pas une exécution PHP malveillante disposant déjà de
+  ces privilèges ;
 - les méthodes de `AuditGuardedQueryBuilder` reprennent les signatures des
   builders Laravel 13.48.0 et Spatie Activitylog 5.1.8 installés. Une future
   version du framework introduisant une nouvelle méthode d'écriture DML devra
@@ -522,7 +534,12 @@ n'affiche que les données nécessaires :
 - Event UUID (`event_uuid`).
 
 La relation de lecture `causerUser` (`belongsTo` vers `User` sur `causer_id`)
-est chargée en une requête via `with('causerUser')` afin d'éviter les requêtes
+ne résout un utilisateur que si les trois champs d'identité sont cohérents
+(`properties.actor_type = user`, `causer_type` égal à la valeur morph canonique
+de `User`, `causer_id` positif). Cette vérification s'applique à la relation
+paresseuse, aux requêtes directes sur la relation et au chargement eager, y
+compris lorsqu'une relation est réassociée manuellement. La relation est
+chargée en une requête via `with('causerUser')` afin d'éviter les requêtes
 N+1 sans résoudre le `morphTo` `causer`, qui échouerait sur un `causer_type`
 historique inconnu. Lorsque l'acteur est un utilisateur existant, seul son nom
 et son identifiant technique sont affichés à partir du modèle `User` ; aucune
@@ -557,6 +574,24 @@ historiques ou corrompues :
   si des colonnes `causer_*` historiques incohérentes sont présentes ;
 - un `actor_type` absent ou inconnu affiche « Non renseigné » sans résoudre
   d'utilisateur.
+
+### Morph map, `causer_type` et événements historiques
+
+La valeur de `causer_type` est liée à la valeur morph canonique de `User` au
+moment de l'enregistrement (`(new User)->getMorphClass()`, par défaut
+`App\Models\User`, ou l'alias déclaré dans la morph map active). Un changement
+ultérieur de la morph map (renommage, ajout ou retrait d'alias) peut modifier
+cette valeur canonique et rendre certains événements historiques non résolus
+par la relation `causerUser()` et par le filtre « Acteur » : leur `causer_type`
+enregistré ne correspond plus à la valeur canonique courante.
+
+Aucune migration ni réécriture de données n'est effectuée pour ce sujet. La
+sécurité prévaut sur la résolution approximative : un événement dont le type
+d'acteur, le type polymorphique ou l'identifiant utilisateur est incohérent ne
+doit jamais être attribué arbitrairement à un utilisateur. Ces événements
+historiques restent consultables avec une représentation sécurisée, mais ne
+sont pas résolus comme un utilisateur tant que les trois informations ne
+concordent pas.
 
 ### Filtres
 
@@ -696,6 +731,109 @@ procédure suivante est obligatoire :
    standard et hors code applicatif ;
 4. vérification post-opération et traçabilité de l'opération.
 
+## Producteurs métier intégrés (LOT 4)
+
+Les producteurs ci-dessous consomment exclusivement les contrats, DTO et enums
+publics Audit (`AuditLogger`, `AuditTransactionManager`, `AuditEventData`,
+`AuditActorType`, `AuditOutcome`, `AuditFailureReason`). Ils ne référencent ni
+Spatie, ni `AuditActivity`, ni `activity_log`, ni les services internes Audit.
+
+### Authentification et sessions
+
+Points d’intégration :
+
+- `App\Listeners\AuditAuthenticationListener`, découvert par la découverte
+  native des listeners dans `app/Listeners/` ;
+- `App\Support\Filament\Auth\AuditLogin`, page de connexion Filament utilisée
+  par les deux panneaux via `PanelDefaults`, pour distinguer un refus d’accès
+  au panneau d’un échec d’authentification sans conserver les identifiants.
+
+Actions émises :
+
+| Action | Déclencheur | Acteur / ressource | Motif d’échec | Métadonnées |
+|---|---|---|---|---|
+| `authentication.login_succeeded` | Événement `Illuminate\Auth\Events\Login` après authentification valide et accès au panneau autorisé | `user` + identifiant ; ressource `User` + identifiant | — | `source=web`, `operation=login` |
+| `authentication.login_failed` | Événement `Failed` sur identifiants invalides ou refus d’accès au panneau | `anonymous`, sans `actorId` ni ressource utilisateur | `authentication_failed` ou `authorization_denied` | `source=web`, `operation=login` |
+| `authentication.logout` | `Logout` Filament ou `CurrentDeviceLogout` d’une session invalidée par `AuthenticateSession` | `user` + identifiant ; ressource `User` + identifiant | — | `source=web`, `operation=logout` |
+
+Garanties et limites :
+
+- l’identifiant saisi, le mot de passe et tout cookie, jeton ou secret ne sont
+  jamais lus pour construire l’événement et ne sont jamais enregistrés ;
+- un refus d’autorisation ordinaire (HTTP 403) ne produit pas d’événement
+  d’échec d’authentification ;
+- chaque tentative échouée produit un seul événement ;
+- l’écriture est synchrone via `AuditLogger::record()`, sans transaction
+  métier artificielle ; une exception d’écriture est propagée ;
+- si l’écriture Audit échoue après une connexion, la session est invalidée, les
+  guards en mémoire sont oubliés et le cookie de mémorisation en attente est
+  retiré avant propagation de l’erreur. La session n’étant pas une transaction
+  SQL, son état ne peut pas être annulé par un rollback Audit ;
+- une déconnexion déjà effective ne peut pas être annulée si l’écriture Audit
+  échoue : l’exception est propagée, la session reste déconnectée.
+
+### Gestion des autorisations
+
+| Action | Point d’émission | Acteur / ressource | Métadonnées |
+|---|---|---|---|
+| `authorization.role_assigned` | `RoleAssignmentService::assign()` | `user` authentifié ; ressource `User` cible | `source=web`, `operation=assign` |
+| `authorization.role_changed` | `RoleAssignmentService::change()` | `user` authentifié ; ressource `User` cible | `source=web`, `operation=change` |
+| `authorization.role_removed` | `RoleAssignmentService::remove()` | `user` authentifié ; ressource `User` cible | `source=web`, `operation=remove` |
+| `authorization.role_assigned` | `BootstrapTechnicalAdminService::bootstrap()` via la commande CLI dédiée | `system` ; ressource `User` cible | `source=cli`, `operation=assign` |
+
+- Le nom, le code et l’identifiant du rôle ne sont jamais enregistrés dans les
+  métadonnées, ni les anciennes ou nouvelles valeurs.
+- Les opérations ordinaires restent centralisées dans `RoleAssignmentService` ;
+  Filament ne produit aucun événement Audit.
+- `RoleAssignmentService` et le bootstrap sont encadrés par
+  `AuditTransactionManager::run()` sur la connexion canonique Audit. Les
+  verrouillages, contrôles d’autorisation, protections du dernier Administrateur
+  technique, rollback et tentatives en cas d’erreur de concurrence sont
+  conservés. Si l’écriture Audit échoue, la mutation du rôle est annulée.
+- Aucun événement n’est produit pour les refus, y compris auto-modification,
+  permission absente, cible déjà pourvue ou dépourvue de profil, ou bootstrap
+  refusé.
+- Chaque mutation effectivement validée produit un seul événement.
+
+### Accès aux données sensibles
+
+Ressource identifiée : `App\Domains\Employees\Models\EmployeeBankDetails` avec
+son identifiant technique.
+
+| Action | Point d’émission | Déclencheur | Acteur / ressource | Métadonnées |
+|---|---|---|---|---|
+| `sensitive_data.accessed` | `ManageEmployeeBankDetails::mount()` | Coordonnées bancaires existantes effectivement chargées à l’ouverture de la page dédiée | `user` ; ressource `EmployeeBankDetails` + identifiant | `source=web`, `operation=read` |
+| `sensitive_data.updated` | `UpdateEmployeeBankDetails::execute()` | Création effective ou modification réelle des coordonnées bancaires | `user` ; ressource `EmployeeBankDetails` + identifiant | `source=web`, `operation=update` |
+
+- Aucune valeur IBAN/BIC, aucun nom, contenu ou chemin n’est enregistré.
+- `sensitive_data.accessed` n’est pas émis pour une page vide, les listes,
+  `ViewEmployee`, `EditEmployee`, le profil salarié, ni pour le rechargement du
+  formulaire après sauvegarde. L’écriture est synchrone ; si elle échoue, le
+  formulaire n’est pas chargé et l’exception est propagée.
+- `sensitive_data.updated` n’est pas émis lorsque les valeurs validées sont
+  identiques aux valeurs existantes. La mutation et l’événement Audit partagent
+  la même transaction contrôlée ; un échec Audit annule la sauvegarde.
+- L’événement métier `EmployeeBankDetailsUpdated` existant reste un événement
+  de domaine `ShouldDispatchAfterCommit` distinct ; il ne déclenche pas
+  l’écriture Audit.
+
+### Événements non intégrés à ce lot
+
+- `user.created`, `user.updated`, `user.deactivated` et `user.reactivated` :
+  aucune fonctionnalité applicative de création, modification, désactivation ou
+  réactivation de compte n’existe. Les factories et seeders ne sont pas des
+  producteurs métier. Ces événements seront intégrés dans les services ou
+  actions du futur parcours de gestion des comptes, dans la même transaction
+  que l’opération métier, sans écoute globale des événements Eloquent.
+- `sensitive_data.downloaded` : aucune fonctionnalité de téléchargement,
+  d’export ou de document RH n’existe. Le domaine `Documents` ne contient qu’un
+  provider vide. Le futur producteur devra n’émettre qu’après autorisation et
+  déclenchement effectif du téléchargement, avec le type de document et
+  l’identifiant technique uniquement.
+- Les synchronisations techniques des rôles, permissions et associations de
+  rôles ne sont pas des attributions d’utilisateurs et ne produisent pas les
+  événements d’autorisation ci-dessus.
+
 ## Consignes pour ajouter un événement depuis un domaine métier
 
 1. Ne jamais importer `Spatie\Activitylog\*`, `AuditActivity`, les builders,
@@ -707,11 +845,13 @@ procédure suivante est obligatoire :
 3. Utiliser uniquement les métadonnées autorisées (`source`, `operation`,
    `document_type`). Ne jamais passer de contenu métier, de diff Eloquent, de
    formulaire, de secret ou de message d'exception.
-4. Pour une opération sensible, l'encadrer avec `AuditTransactionManager::run()`
-   en utilisant exclusivement la connexion `ConnectionInterface` reçue par la
-   closure ; ne jamais appeler `run()` dans une transaction externe. Si une
-   transaction externe existe, effectuer le rollback complet puis appeler
-   `recordFailure()`.
+4. Pour une opération métier avec mutation SQL, l'encadrer avec
+   `AuditTransactionManager::run()` en utilisant exclusivement la connexion
+   `ConnectionInterface` reçue par la closure ; ne jamais appeler `run()` dans
+   une transaction externe. Si une transaction externe existe, effectuer le
+   rollback complet puis appeler `recordFailure()`. Pour un événement de
+   session sans transaction métier (authentification), utiliser l'écriture
+   synchrone `AuditLogger::record()` et propager les erreurs.
 5. Ne jamais avaler une exception d'écriture Audit : laisser le rollback ou
    l'escalade se produire. Si l'événement d'échec ne peut pas être écrit, le
    signalement `critical` Laravel doit être conservé.

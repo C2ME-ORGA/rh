@@ -6,6 +6,7 @@ namespace App\Models;
 use App\Domains\Employees\Models\Employee;
 use App\Shared\Authorization\Contracts\AuthorizationService;
 use App\Shared\Authorization\Models\Role;
+use App\Support\Filament\Auth\AuditLogin;
 use App\Support\Filament\PanelAccess;
 use Database\Factories\UserFactory;
 use Filament\Models\Contracts\FilamentUser;
@@ -61,12 +62,20 @@ class User extends Authenticatable implements FilamentUser
 
     public function canAccessPanel(Panel $panel): bool
     {
+        $allowed = false;
+
         foreach (PanelAccess::allowedRoleCodes($panel->getId()) as $roleCode) {
             if (app(AuthorizationService::class)->hasRole($this, $roleCode)) {
-                return true;
+                $allowed = true;
+
+                break;
             }
         }
 
-        return false;
+        if (app()->bound('request')) {
+            request()->attributes->set(AuditLogin::PANEL_ACCESS_DENIED_ATTRIBUTE, ! $allowed);
+        }
+
+        return $allowed;
     }
 }

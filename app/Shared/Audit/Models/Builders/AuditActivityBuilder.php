@@ -156,7 +156,7 @@ final class AuditActivityBuilder extends Builder
             AuditWriteScope::class,
         );
 
-        if (! $allowInsert instanceof Closure || ! $allowInsert($this->getModel())) {
+        if (! $allowInsert($this->getModel())) {
             $this->deny('insertGetId');
         }
 

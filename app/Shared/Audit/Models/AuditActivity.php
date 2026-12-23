@@ -3,6 +3,7 @@
 namespace App\Shared\Audit\Models;
 
 use App\Models\User;
+use App\Shared\Audit\Enums\AuditActorType;
 use App\Shared\Audit\Models\Builders\AuditActivityBuilder;
 use App\Shared\Audit\Models\Query\AuditQueryBuilder;
 use App\Shared\Audit\Services\AuditWriteScope;
@@ -67,13 +68,81 @@ final class AuditActivity extends Activity
 
     /**
      * Relation de lecture dédiée à l'affichage Filament. Elle évite le
-     * chargement morphTo qui échouerait sur un causer_type historique inconnu.
+     * chargement morphTo qui échouerait sur un causer_type historique inconnu
+     * et ne résout un utilisateur que lorsque l'identité de l'acteur est
+     * complètement cohérente (actor_type, causer_type canonique et causer_id
+     * positif). Pour un chargement eager, le filtrage est appliqué au moment
+     * d'associer la relation à chaque modèle via setRelation().
      *
      * @return BelongsTo<User, $this>
      */
     public function causerUser(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'causer_id');
+        $relation = $this->belongsTo(User::class, 'causer_id');
+
+        if ($this->attributes !== [] && ! $this->hasConsistentUserCauserIdentity()) {
+            $relation->whereRaw('1 = 0');
+        }
+
+        return $relation;
+    }
+
+    /**
+     * Source de vérité unique pour l'attribution d'un acteur utilisateur :
+     * les trois informations persistées doivent désigner le même utilisateur.
+     */
+    public function hasConsistentUserCauserIdentity(): bool
+    {
+        if ($this->getProperty('actor_type') !== AuditActorType::User->value) {
+            return false;
+        }
+
+        if ($this->causer_type !== (new User)->getMorphClass()) {
+            return false;
+        }
+
+        $causerId = $this->causer_id;
+
+        if ($causerId === null) {
+            return false;
+        }
+
+        return filter_var(
+            $causerId,
+            FILTER_VALIDATE_INT,
+            ['options' => ['min_range' => 1]],
+        ) !== false;
+    }
+
+    /**
+     * Empêche qu'une relation eager ou une relation chargée manuellement
+     * associe un utilisateur à un événement dont l'identité est incohérente.
+     */
+    public function setRelation($relation, $value)
+    {
+        if ($relation === 'causerUser' && $value !== null) {
+            $value = $value instanceof User && $this->hasConsistentUserCauserIdentity()
+                ? $value
+                : null;
+        }
+
+        return parent::setRelation($relation, $value);
+    }
+
+    /**
+     * @param  array<string, mixed>  $relations
+     * @return $this
+     */
+    public function setRelations(array $relations)
+    {
+        if (array_key_exists('causerUser', $relations)) {
+            $value = $relations['causerUser'];
+            $relations['causerUser'] = $value instanceof User && $this->hasConsistentUserCauserIdentity()
+                ? $value
+                : null;
+        }
+
+        return parent::setRelations($relations);
     }
 
     public function save(array $options = []): bool
@@ -88,7 +157,7 @@ final class AuditActivity extends Activity
             AuditWriteScope::class,
         );
 
-        if (! $isAuthorized instanceof Closure || ! $isAuthorized($this)) {
+        if (! $isAuthorized($this)) {
             throw new LogicException(
                 'Un événement Audit ne peut être créé que via App\\Shared\\Audit\\Contracts\\AuditLogger.',
             );
