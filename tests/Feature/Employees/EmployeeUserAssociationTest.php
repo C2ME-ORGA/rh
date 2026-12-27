@@ -8,10 +8,14 @@ use App\Domains\Employees\Models\Employee;
 use App\Domains\Employees\Services\EmployeeAccountManager;
 use App\Models\User;
 use App\Shared\Audit\Contracts\AuditLogger;
+use App\Shared\Audit\Contracts\AuditTransactionManager;
 use App\Shared\Audit\Data\AuditEventData;
 use App\Shared\Audit\Exceptions\AuditTransactionException;
 use App\Shared\Authorization\Enums\SystemRole;
+use Closure;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Database\Connection;
+use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -19,6 +23,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use LogicException;
 use RuntimeException;
+use Throwable;
 
 class EmployeeUserAssociationTest extends EmployeeTestCase
 {
@@ -499,6 +504,192 @@ class EmployeeUserAssociationTest extends EmployeeTestCase
 
         $this->assertSame('Lyon', $employee->fresh()?->city);
         $this->assertNull($employee->fresh()?->user_id);
+    }
+
+    public function test_returned_models_use_the_controlled_connection_and_persist_changes(): void
+    {
+        $actor = $this->makeUser('actor-connection@example.test', SystemRole::Management);
+        $employee = $this->createEmployeeAs($actor);
+        $target = $this->makeUser('target-connection@example.test');
+        $accountManager = app(EmployeeAccountManager::class);
+        $connection = DB::connection();
+        $connectionName = $connection->getName();
+
+        $attached = $accountManager->attach($employee, $target, $actor);
+
+        $this->assertSame($connectionName, $attached->getConnectionName());
+        $this->assertSame($connection, $attached->getConnection());
+        $this->assertSame($target->getKey(), $attached->user_id);
+        $this->assertSame($target->getKey(), $attached->refresh()->user_id);
+        $this->assertSame($target->getKey(), $employee->fresh()?->user_id);
+        $this->assertSame(1, DB::table('activity_log')->count());
+        $this->assertSame(0, $connection->transactionLevel());
+
+        $detached = $accountManager->detach($attached, $actor);
+
+        $this->assertSame($connectionName, $detached->getConnectionName());
+        $this->assertSame($connection, $detached->getConnection());
+        $this->assertNull($detached->user_id);
+        $this->assertNull($detached->refresh()->user_id);
+        $this->assertNull($employee->fresh()?->user_id);
+        $this->assertSame(2, DB::table('activity_log')->count());
+        $this->assertSame(0, $connection->transactionLevel());
+
+        $alreadyDetached = $accountManager->detach($detached, $actor);
+
+        $this->assertSame($connectionName, $alreadyDetached->getConnectionName());
+        $this->assertSame($connection, $alreadyDetached->getConnection());
+        $this->assertNull($alreadyDetached->user_id);
+        $this->assertSame(2, DB::table('activity_log')->count());
+        $this->assertSame(0, $connection->transactionLevel());
+    }
+
+    public function test_returned_models_stay_bound_to_the_audit_connection_when_default_connection_changes(): void
+    {
+        $actor = $this->makeUser('actor-default-switch@example.test', SystemRole::Management);
+        $employee = $this->createEmployeeAs($actor);
+        $target = $this->makeUser('target-default-switch@example.test');
+        $originalDefaultConnection = DB::getDefaultConnection();
+        $connectionName = DB::connection()->getName();
+        $previousConnectionConfig = config('database.connections.audit_default_switch');
+
+        config()->set('database.connections.audit_default_switch', [
+            'driver' => 'sqlite',
+            'database' => ':memory:',
+            'prefix' => '',
+            'foreign_key_constraints' => true,
+        ]);
+        DB::purge('audit_default_switch');
+
+        $attached = app(EmployeeAccountManager::class)->attach($employee, $target, $actor);
+
+        try {
+            DB::setDefaultConnection('audit_default_switch');
+
+            $this->assertSame($connectionName, $attached->getConnectionName());
+            $this->assertSame($target->getKey(), $attached->refresh()->user_id);
+            $this->assertSame($target->getKey(), $attached->fresh()?->user_id);
+        } finally {
+            DB::setDefaultConnection($originalDefaultConnection);
+            DB::purge('audit_default_switch');
+            config()->set('database.connections.audit_default_switch', $previousConnectionConfig);
+        }
+
+        $this->assertSame($connectionName, $attached->getConnectionName());
+        $this->assertSame(0, DB::connection()->transactionLevel());
+        $this->assertSame(1, DB::table('activity_log')->count());
+    }
+
+    public function test_account_manager_uses_the_provided_audit_connection_when_it_differs_from_default(): void
+    {
+        $actor = $this->makeUser('actor-custom-audit@example.test', SystemRole::Management);
+        $employee = $this->createEmployeeAs($actor);
+        $target = $this->makeUser('target-custom-audit@example.test');
+        $previousConnectionConfig = config('database.connections.account_audit');
+        $defaultConnectionName = DB::connection()->getName();
+
+        config()->set('database.connections.account_audit', [
+            'driver' => 'sqlite',
+            'database' => ':memory:',
+            'prefix' => '',
+            'foreign_key_constraints' => true,
+        ]);
+        DB::purge('account_audit');
+
+        $auditConnection = DB::connection('account_audit');
+        $auditConnection->statement('create table users (id integer primary key, name text not null)');
+        $auditConnection->statement('create table employees (id integer primary key, user_id integer null, updated_at text null)');
+        $auditConnection->table('users')->insert([
+            'id' => $target->getKey(),
+            'name' => $target->name,
+        ]);
+        $auditConnection->table('employees')->insert([
+            'id' => $employee->getKey(),
+            'user_id' => null,
+            'updated_at' => null,
+        ]);
+
+        $auditTransactions = new class($auditConnection) implements AuditTransactionManager
+        {
+            /** @var list<AuditEventData> */
+            public array $events = [];
+
+            public function __construct(
+                private readonly Connection $connection,
+            ) {}
+
+            public function run(
+                Closure $operation,
+                Closure $successEvent,
+                Closure|AuditEventData|null $failureEvent = null,
+                ConnectionInterface|string|null $connection = null,
+            ): mixed {
+                $this->connection->beginTransaction();
+
+                try {
+                    $result = $operation($this->connection);
+                    $event = $successEvent($result);
+                    $this->events[] = $event;
+                    $this->connection->commit();
+
+                    return $result;
+                } catch (Throwable $exception) {
+                    if ($this->connection->transactionLevel() > 0) {
+                        $this->connection->rollBack();
+                    }
+
+                    throw $exception;
+                }
+            }
+
+            public function recordFailure(
+                AuditEventData $failureEvent,
+                ConnectionInterface|string|null $connection = null,
+            ): void {}
+        };
+        $this->app->instance(AuditTransactionManager::class, $auditTransactions);
+
+        try {
+            $accountManager = app(EmployeeAccountManager::class);
+
+            $attached = $accountManager->attach($employee, $target, $actor);
+
+            $this->assertSame('account_audit', $attached->getConnectionName());
+            $this->assertSame($auditConnection, $attached->getConnection());
+            $this->assertSame($target->getKey(), $attached->user_id);
+            $this->assertSame(
+                $target->getKey(),
+                (int) $auditConnection->table('employees')->where('id', $employee->getKey())->value('user_id'),
+            );
+            $this->assertNull(
+                DB::connection($defaultConnectionName)->table('employees')->where('id', $employee->getKey())->value('user_id'),
+            );
+            $this->assertSame(0, $auditConnection->transactionLevel());
+            $this->assertSame(0, DB::connection($defaultConnectionName)->transactionLevel());
+            $this->assertCount(1, $auditTransactions->events);
+            $this->assertSame('employees.account_attached', $auditTransactions->events[0]->action);
+
+            $detached = $accountManager->detach($attached, $actor);
+
+            $this->assertSame('account_audit', $detached->getConnectionName());
+            $this->assertSame($auditConnection, $detached->getConnection());
+            $this->assertNull($detached->user_id);
+            $this->assertNull($auditConnection->table('employees')->where('id', $employee->getKey())->value('user_id'));
+            $this->assertSame(0, $auditConnection->transactionLevel());
+            $this->assertCount(2, $auditTransactions->events);
+            $this->assertSame('employees.account_detached', $auditTransactions->events[1]->action);
+
+            $alreadyDetached = $accountManager->detach($detached, $actor);
+
+            $this->assertSame('account_audit', $alreadyDetached->getConnectionName());
+            $this->assertSame($auditConnection, $alreadyDetached->getConnection());
+            $this->assertNull($alreadyDetached->user_id);
+            $this->assertSame(0, $auditConnection->transactionLevel());
+            $this->assertCount(2, $auditTransactions->events);
+        } finally {
+            DB::purge('account_audit');
+            config()->set('database.connections.account_audit', $previousConnectionConfig);
+        }
     }
 
     public function test_account_manager_writes_inside_a_database_transaction(): void

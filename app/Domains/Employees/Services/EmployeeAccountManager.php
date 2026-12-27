@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Shared\Audit\Contracts\AuditTransactionManager;
 use App\Shared\Audit\Data\AuditEventData;
 use App\Shared\Audit\Enums\AuditActorType;
+use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\Gate;
@@ -40,7 +41,7 @@ final class EmployeeAccountManager
                     throw (new ModelNotFoundException)->setModel(Employee::class, [$employee->getKey()]);
                 }
 
-                $lockedEmployee = (new Employee)->newFromBuilder((array) $lockedEmployeeRow);
+                $lockedEmployee = $this->newEmployeeFromRow($connection, $lockedEmployeeRow);
 
                 $lockedUserRow = $connection->table('users')
                     ->where('id', $user->getKey())
@@ -82,7 +83,7 @@ final class EmployeeAccountManager
                     throw (new ModelNotFoundException)->setModel(Employee::class, [$lockedEmployee->getKey()]);
                 }
 
-                return (new Employee)->newFromBuilder((array) $freshEmployeeRow);
+                return $this->newEmployeeFromRow($connection, $freshEmployeeRow);
             },
             successEvent: fn (Employee $updated): AuditEventData => new AuditEventData(
                 action: 'employees.account_attached',
@@ -118,7 +119,7 @@ final class EmployeeAccountManager
                         throw (new ModelNotFoundException)->setModel(Employee::class, [$employee->getKey()]);
                     }
 
-                    $lockedEmployee = (new Employee)->newFromBuilder((array) $lockedEmployeeRow);
+                    $lockedEmployee = $this->newEmployeeFromRow($connection, $lockedEmployeeRow);
 
                     if ($lockedEmployee->user_id === null) {
                         $unchanged = $lockedEmployee;
@@ -141,7 +142,7 @@ final class EmployeeAccountManager
                         throw (new ModelNotFoundException)->setModel(Employee::class, [$lockedEmployee->getKey()]);
                     }
 
-                    return (new Employee)->newFromBuilder((array) $freshEmployeeRow);
+                    return $this->newEmployeeFromRow($connection, $freshEmployeeRow);
                 },
                 successEvent: fn (Employee $updated): AuditEventData => new AuditEventData(
                     action: 'employees.account_detached',
@@ -159,5 +160,14 @@ final class EmployeeAccountManager
 
             throw $exception;
         }
+    }
+
+    private function newEmployeeFromRow(ConnectionInterface $connection, object $row): Employee
+    {
+        if (! $connection instanceof Connection) {
+            throw new LogicException('La connexion contrôlée par l’Audit doit être une connexion Laravel.');
+        }
+
+        return (new Employee)->newFromBuilder((array) $row, $connection->getName());
     }
 }
