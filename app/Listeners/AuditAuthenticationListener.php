@@ -16,10 +16,13 @@ use Illuminate\Auth\Events\Logout;
 use Illuminate\Auth\SessionGuard;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 final class AuditAuthenticationListener
 {
+    private const string CORRELATION_ATTRIBUTE = 'audit_correlation_id';
+
     public function __construct(
         private readonly AuditLogger $audit,
     ) {}
@@ -138,7 +141,7 @@ final class AuditAuthenticationListener
                 $guard->getCookieJar()->unqueue($guard->getRecallerName());
             }
         } catch (Throwable $cleanupException) {
-            report($cleanupException);
+            $this->reportCleanupFailure('recaller_cookie', $cleanupException);
         }
 
         try {
@@ -150,7 +153,38 @@ final class AuditAuthenticationListener
                 $session->regenerateToken();
             }
         } catch (Throwable $cleanupException) {
-            report($cleanupException);
+            $this->reportCleanupFailure('session', $cleanupException);
         }
+    }
+
+    private function reportCleanupFailure(string $step, Throwable $exception): void
+    {
+        $context = [
+            'cleanup_step' => $step,
+            'exception_class' => $exception::class,
+        ];
+
+        $correlationId = $this->correlationId();
+
+        if ($correlationId !== null) {
+            $context['correlation_id'] = $correlationId;
+        }
+
+        Log::warning('audit_authentication_cleanup_failed', $context);
+    }
+
+    private function correlationId(): ?string
+    {
+        if (! app()->bound('request')) {
+            return null;
+        }
+
+        // Attribut public posé par le middleware Audit ; le listener reste
+        // limité aux namespaces Audit publics par la règle d’isolation.
+        $correlationId = request()->attributes->get(self::CORRELATION_ATTRIBUTE);
+
+        return is_string($correlationId) && $correlationId !== ''
+            ? $correlationId
+            : null;
     }
 }

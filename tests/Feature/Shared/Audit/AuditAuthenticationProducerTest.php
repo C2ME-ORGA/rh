@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Shared\Audit;
 
+use App\Listeners\AuditAuthenticationListener;
 use App\Models\User;
 use App\Shared\Audit\Contracts\AuditLogger;
 use App\Shared\Audit\Data\AuditEventData;
@@ -13,13 +14,25 @@ use Database\Seeders\Authorization\AuthorizationSeeder;
 use Filament\Auth\Pages\Login as BaseLogin;
 use Filament\Facades\Filament;
 use Illuminate\Auth\Events\CurrentDeviceLogout;
+use Illuminate\Auth\Events\Login;
+use Illuminate\Auth\SessionGuard;
+use Illuminate\Cookie\CookieJar;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
+use Illuminate\Session\SessionManager;
+use Illuminate\Session\Store;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
+use LogicException;
+use Mockery;
 use RuntimeException;
 use Tests\TestCase;
+use Throwable;
 
 class AuditAuthenticationProducerTest extends TestCase
 {
@@ -385,6 +398,244 @@ class AuditAuthenticationProducerTest extends TestCase
 
         $this->assertGuest();
         $this->assertDatabaseCount('activity_log', 0);
+    }
+
+    public function test_login_audit_failure_logs_cookie_cleanup_failure_and_still_cleans_session(): void
+    {
+        $correlationId = (string) Str::uuid();
+        $auditException = new RuntimeException('Audit unavailable');
+        $cleanupException = new RuntimeException('Cookie cleanup failed');
+
+        $this->fakeAuditLoggerThrowing($auditException);
+        $this->setRequestCorrelationId($correlationId);
+        $this->installAuthenticationCleanupMocks(cookieFailure: $cleanupException);
+
+        $entries = [];
+        $this->captureLogs($entries);
+        $this->dispatchLoginAuditFailure($auditException);
+
+        $log = $this->singleCleanupLog($entries);
+
+        $this->assertSame('warning', $log['level']);
+        $this->assertSame([
+            'cleanup_step' => 'recaller_cookie',
+            'exception_class' => RuntimeException::class,
+            'correlation_id' => $correlationId,
+        ], $log['context']);
+        $this->assertNoThrowableIn($log['context']);
+    }
+
+    public function test_login_audit_failure_logs_session_cleanup_failure(): void
+    {
+        $correlationId = (string) Str::uuid();
+        $auditException = new RuntimeException('Audit unavailable');
+        $cleanupException = new LogicException('Session cleanup failed');
+
+        $this->fakeAuditLoggerThrowing($auditException);
+        $this->setRequestCorrelationId($correlationId);
+        $this->installAuthenticationCleanupMocks(sessionFailure: $cleanupException);
+
+        $entries = [];
+        $this->captureLogs($entries);
+        $this->dispatchLoginAuditFailure($auditException);
+
+        $log = $this->singleCleanupLog($entries);
+
+        $this->assertSame([
+            'cleanup_step' => 'session',
+            'exception_class' => LogicException::class,
+            'correlation_id' => $correlationId,
+        ], $log['context']);
+        $this->assertNoThrowableIn($log['context']);
+    }
+
+    public function test_cleanup_failure_log_omits_sensitive_exception_message(): void
+    {
+        $correlationId = (string) Str::uuid();
+        $sensitiveMessage = 'password=SuperSecretCookieCleanup-9381';
+        $auditException = new RuntimeException('Audit unavailable');
+        $cleanupException = new RuntimeException($sensitiveMessage);
+
+        $this->fakeAuditLoggerThrowing($auditException);
+        $this->setRequestCorrelationId($correlationId);
+        $this->installAuthenticationCleanupMocks(cookieFailure: $cleanupException);
+
+        $entries = [];
+        $this->captureLogs($entries);
+        $this->dispatchLoginAuditFailure($auditException);
+
+        $log = $this->singleCleanupLog($entries);
+
+        $this->assertStringNotContainsString($sensitiveMessage, $this->serializeLog($log));
+        $this->assertSame(['cleanup_step', 'exception_class', 'correlation_id'], array_keys($log['context']));
+        $this->assertNoThrowableIn($log['context']);
+    }
+
+    public function test_cleanup_failure_log_omits_exception_object_and_only_keeps_allowed_fields(): void
+    {
+        $correlationId = (string) Str::uuid();
+        $sensitiveMessage = 'password=SuperSecretCleanupPayload-9382';
+        $auditException = new RuntimeException('Audit unavailable');
+        $cleanupException = new RuntimeException($sensitiveMessage);
+
+        // Le contenu exact d'une trace PHP n'est pas garanti (arguments
+        // tronqués ou omis selon la configuration). Ce test démontre que le
+        // logger ne reçoit ni l'objet Throwable ni aucun champ de celui-ci.
+        $this->fakeAuditLoggerThrowing($auditException);
+        $this->setRequestCorrelationId($correlationId);
+        $this->installAuthenticationCleanupMocks(sessionFailure: $cleanupException);
+
+        $entries = [];
+        $this->captureLogs($entries);
+        $this->dispatchLoginAuditFailure($auditException);
+
+        $log = $this->singleCleanupLog($entries);
+
+        $this->assertSame('audit_authentication_cleanup_failed', $log['message']);
+        $this->assertSame([
+            'cleanup_step' => 'session',
+            'exception_class' => RuntimeException::class,
+            'correlation_id' => $correlationId,
+        ], $log['context']);
+        $this->assertStringNotContainsString($sensitiveMessage, $this->serializeLog($log));
+        $this->assertArrayNotHasKey('exception', $log['context']);
+        $this->assertArrayNotHasKey('message', $log['context']);
+        $this->assertArrayNotHasKey('trace', $log['context']);
+        $this->assertArrayNotHasKey('previous', $log['context']);
+        $this->assertNoThrowableIn($log['context']);
+    }
+
+    private function fakeAuditLoggerThrowing(RuntimeException $exception): void
+    {
+        $this->app->instance(AuditLogger::class, new class($exception) implements AuditLogger
+        {
+            public function __construct(
+                private readonly RuntimeException $exception,
+            ) {}
+
+            public function record(AuditEventData $event): void
+            {
+                throw $this->exception;
+            }
+        });
+    }
+
+    private function setRequestCorrelationId(string $correlationId): void
+    {
+        $request = Request::create('/admin/login', 'POST');
+        $request->attributes->set('audit_correlation_id', $correlationId);
+
+        $this->app->instance('request', $request);
+    }
+
+    private function installAuthenticationCleanupMocks(
+        ?Throwable $cookieFailure = null,
+        ?Throwable $sessionFailure = null,
+    ): void {
+        $cookieJar = Mockery::mock(CookieJar::class);
+        $unqueue = $cookieJar->shouldReceive('unqueue')
+            ->once()
+            ->with('remember_web_test');
+
+        if ($cookieFailure !== null) {
+            $unqueue->andThrow($cookieFailure);
+        }
+
+        $guard = Mockery::mock(SessionGuard::class);
+        $guard->shouldReceive('getRecallerName')->once()->andReturn('remember_web_test');
+        $guard->shouldReceive('getCookieJar')->once()->andReturn($cookieJar);
+
+        Auth::shouldReceive('guard')->once()->with('web')->andReturn($guard);
+        Auth::shouldReceive('forgetGuards')->once();
+
+        $sessionStore = Mockery::mock(Store::class);
+        $invalidate = $sessionStore->shouldReceive('invalidate')->once();
+
+        if ($sessionFailure !== null) {
+            $invalidate->andThrow($sessionFailure);
+            $sessionStore->shouldNotReceive('regenerateToken');
+        } else {
+            $sessionStore->shouldReceive('regenerateToken')->once();
+        }
+
+        $sessionManager = Mockery::mock(SessionManager::class);
+        $sessionManager->shouldReceive('driver')->once()->andReturn($sessionStore);
+
+        $this->app->instance('session', $sessionManager);
+    }
+
+    private function dispatchLoginAuditFailure(RuntimeException $expectedException): void
+    {
+        $user = User::factory()->create();
+
+        try {
+            $this->app->make(AuditAuthenticationListener::class)
+                ->handleLogin(new Login('web', $user, false));
+
+            $this->fail('L’échec Audit aurait dû être propagé.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame($expectedException, $exception);
+        }
+    }
+
+    /**
+     * @param  list<array{level: string, message: string, context: array<string, mixed>}>  $entries
+     */
+    private function captureLogs(array &$entries): void
+    {
+        $logger = Mockery::mock();
+        $logger->shouldIgnoreMissing();
+
+        foreach (['critical', 'error', 'warning'] as $level) {
+            $logger->shouldReceive($level)->andReturnUsing(
+                function (string $message, array $context = []) use (&$entries, $level): void {
+                    $entries[] = [
+                        'level' => $level,
+                        'message' => $message,
+                        'context' => $context,
+                    ];
+                },
+            );
+        }
+
+        Log::swap($logger);
+    }
+
+    /**
+     * @param  list<array{level: string, message: string, context: array<string, mixed>}>  $entries
+     * @return array{level: string, message: string, context: array<string, mixed>}
+     */
+    private function singleCleanupLog(array $entries): array
+    {
+        $cleanupLogs = array_values(array_filter(
+            $entries,
+            fn (array $entry): bool => $entry['message'] === 'audit_authentication_cleanup_failed',
+        ));
+
+        $this->assertCount(1, $cleanupLogs);
+
+        return $cleanupLogs[0];
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function assertNoThrowableIn(array $context): void
+    {
+        array_walk_recursive($context, function (mixed $value, string|int $key): void {
+            $this->assertNotInstanceOf(Throwable::class, $value);
+        });
+    }
+
+    /**
+     * @param  array{level: string, message: string, context: array<string, mixed>}  $log
+     */
+    private function serializeLog(array $log): string
+    {
+        return json_encode([
+            'message' => $log['message'],
+            'context' => $log['context'],
+        ], JSON_THROW_ON_ERROR);
     }
 
     private function userWithRole(
