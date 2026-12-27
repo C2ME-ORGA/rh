@@ -9,6 +9,8 @@ use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
 use Filament\Http\Middleware\DispatchServingFilamentEvent;
 use Filament\Panel;
+use Filament\View\PanelsRenderHook;
+use Illuminate\Contracts\View\View;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
 use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
@@ -61,6 +63,10 @@ final class PanelDefaults
             ->darkModeBrandLogo(fn (): string => asset(self::LOGO_DARK))
             ->brandLogoHeight(self::LOGO_HEIGHT)
             ->login(AuditLogin::class)
+            ->renderHook(
+                PanelsRenderHook::SCRIPTS_AFTER,
+                fn (): View => view('filament.partials.scroll-regions'),
+            )
             ->middleware([
                 DisableBladeIconComponents::class,
                 EncryptCookies::class,

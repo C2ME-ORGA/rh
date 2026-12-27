@@ -14,9 +14,13 @@
         @if ($state === 'forbidden')
             <p class="text-sm text-c2me-text-muted">Accès refusé : les contrôles techniques sont réservés au profil technique.</p>
         @elseif ($state === 'error')
-            <div role="alert" class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
-                Impossible de charger les contrôles de disponibilité Audit pour le moment.
-            </div>
+            <x-filament::callout
+                color="danger"
+                role="alert"
+                :icon="Heroicon::OutlinedExclamationTriangle"
+                icon-color="danger"
+                description="Impossible de charger les contrôles de disponibilité Audit pour le moment."
+            />
         @elseif ($state === 'empty' || $checks === [])
             <p class="rounded-xl border border-dashed border-c2me-border bg-c2me-background/60 px-4 py-4 text-sm text-c2me-text-muted">
                 Aucun contrôle de disponibilité Audit n’est disponible.
@@ -32,8 +36,8 @@
             <ul role="list" class="divide-y divide-c2me-border">
                 @foreach ($checks as $check)
                     <li class="flex items-center justify-between gap-3 py-2.5">
-                        <span class="min-w-0 text-sm text-c2me-text">{{ $check['label'] }}</span>
-                        <x-filament::badge :color="$check['color']" size="sm">
+                        <span class="min-w-0 flex-1 break-words text-sm text-c2me-text">{{ $check['label'] }}</span>
+                        <x-filament::badge :color="$check['color']" size="sm" class="shrink-0">
                             {{ $check['statusLabel'] }}
                         </x-filament::badge>
                     </li>

@@ -28,9 +28,13 @@
         @if ($state === 'forbidden')
             <p class="text-sm text-c2me-text-muted">Accès refusé : la consultation de votre dossier n’est pas autorisée.</p>
         @elseif ($state === 'error')
-            <div role="alert" class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
-                Impossible de charger le résumé de votre dossier pour le moment.
-            </div>
+            <x-filament::callout
+                color="danger"
+                role="alert"
+                :icon="Heroicon::OutlinedExclamationTriangle"
+                icon-color="danger"
+                description="Impossible de charger le résumé de votre dossier pour le moment."
+            />
         @elseif ($state === 'empty')
             <p class="rounded-xl border border-dashed border-c2me-border bg-c2me-background/60 px-4 py-4 text-sm text-c2me-text-muted">
                 Aucun dossier salarié n’est associé à votre compte.

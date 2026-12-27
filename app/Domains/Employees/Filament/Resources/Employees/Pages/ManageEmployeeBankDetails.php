@@ -20,6 +20,7 @@ use Filament\Schemas\Components\Actions;
 use Filament\Schemas\Components\Component;
 use Filament\Schemas\Components\EmbeddedSchema;
 use Filament\Schemas\Components\Form;
+use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
@@ -107,18 +108,23 @@ class ManageEmployeeBankDetails extends Page
     {
         return $schema
             ->components([
-                TextInput::make('iban')
-                    ->label('IBAN')
-                    ->required()
-                    ->maxLength(34)
-                    ->regex(EmployeeValidator::IBAN_PATTERN)
-                    ->disabled(fn (): bool => ! $this->canUpdateBankDetails()),
-                TextInput::make('bic')
-                    ->label('BIC')
-                    ->required()
-                    ->maxLength(11)
-                    ->regex(EmployeeValidator::BIC_PATTERN)
-                    ->disabled(fn (): bool => ! $this->canUpdateBankDetails()),
+                Section::make('Coordonnées bancaires')
+                    ->description('Coordonnées bancaires du salarié, affichées uniquement aux profils autorisés.')
+                    ->columns(2)
+                    ->schema([
+                        TextInput::make('iban')
+                            ->label('IBAN')
+                            ->required()
+                            ->maxLength(34)
+                            ->regex(EmployeeValidator::IBAN_PATTERN)
+                            ->disabled(fn (): bool => ! $this->canUpdateBankDetails()),
+                        TextInput::make('bic')
+                            ->label('BIC')
+                            ->required()
+                            ->maxLength(11)
+                            ->regex(EmployeeValidator::BIC_PATTERN)
+                            ->disabled(fn (): bool => ! $this->canUpdateBankDetails()),
+                    ]),
             ]);
     }
 

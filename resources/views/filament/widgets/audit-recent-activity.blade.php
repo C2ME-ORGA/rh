@@ -22,15 +22,25 @@
         @if ($state === 'forbidden')
             <p class="text-sm text-c2me-text-muted">Accès refusé : le journal Audit est réservé au profil technique.</p>
         @elseif ($state === 'error')
-            <div role="alert" class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
-                Impossible de charger l’activité récente Audit pour le moment.
-            </div>
+            <x-filament::callout
+                color="danger"
+                role="alert"
+                :icon="Heroicon::OutlinedExclamationTriangle"
+                icon-color="danger"
+                description="Impossible de charger l’activité récente Audit pour le moment."
+            />
         @elseif ($state === 'empty' || $events === [])
             <p class="rounded-xl border border-dashed border-c2me-border bg-c2me-background/60 px-4 py-4 text-sm text-c2me-text-muted">
                 Aucun événement Audit enregistré.
             </p>
         @else
-            <div class="-mx-4 overflow-x-auto">
+            <div
+                class="-mx-4 overflow-x-auto overscroll-x-contain"
+                role="region"
+                aria-label="Activité récente Audit — tableau des cinq derniers événements"
+                tabindex="0"
+                data-scroll-region
+            >
                 <table class="w-full min-w-[36rem] text-left text-sm">
                     <thead class="border-b border-c2me-border text-xs uppercase tracking-wide text-c2me-text-muted">
                         <tr>

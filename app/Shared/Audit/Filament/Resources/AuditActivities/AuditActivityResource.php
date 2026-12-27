@@ -43,6 +43,8 @@ class AuditActivityResource extends Resource
 
     protected static ?string $pluralModelLabel = "Journal d'audit";
 
+    protected static bool $hasTitleCaseModelLabel = false;
+
     protected static ?string $slug = 'audit-events';
 
     protected static ?string $navigationLabel = "Journal d'audit";
@@ -156,18 +158,20 @@ class AuditActivityResource extends Resource
                     ->badge()
                     ->state(fn (AuditActivity $record): ?string => self::stringProperty($record, 'actor_type'))
                     ->formatStateUsing(fn (mixed $state): string => self::actorTypeLabel($state))
-                    ->color(fn (mixed $state): string => self::actorTypeColor($state)),
+                    ->color(fn (mixed $state): string => self::actorTypeColor($state))
+                    ->visibleFrom('xl'),
                 TextColumn::make('actor')
                     ->label('Acteur')
-                    ->state(fn (AuditActivity $record): string => self::actorLabel($record)),
+                    ->state(fn (AuditActivity $record): string => self::actorLabel($record))
+                    ->visibleFrom('xl'),
                 TextColumn::make('subject_type')
                     ->label('Type de ressource')
                     ->placeholder('Non renseigné')
-                    ->toggleable(),
+                    ->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('subject_id')
                     ->label('Identifiant ressource')
                     ->placeholder('Non renseigné')
-                    ->toggleable(),
+                    ->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('outcome')
                     ->label('Résultat')
                     ->badge()
@@ -179,18 +183,19 @@ class AuditActivityResource extends Resource
                     ->state(fn (AuditActivity $record): ?string => self::stringProperty($record, 'failure_reason'))
                     ->formatStateUsing(fn (mixed $state): string => self::failureReasonLabel($state))
                     ->placeholder('Aucun')
-                    ->toggleable(),
+                    ->toggleable()
+                    ->visibleFrom('xl'),
                 TextColumn::make('ip_address')
                     ->label('Adresse IP')
                     ->state(fn (AuditActivity $record): ?string => self::stringProperty($record, 'ip_address'))
                     ->placeholder('Non renseignée')
-                    ->toggleable(),
+                    ->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('correlation_id')
                     ->label('Correlation ID')
-                    ->toggleable(),
+                    ->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('event_uuid')
                     ->label('Event UUID')
-                    ->toggleable(),
+                    ->toggleable(isToggledHiddenByDefault: true),
             ])
             ->filters([
                 SelectFilter::make('action')
@@ -271,6 +276,7 @@ class AuditActivityResource extends Resource
             ->defaultKeySort(false)
             ->paginated([25, 50, 100])
             ->defaultPaginationPageOption(25)
+            ->stackedOnMobile()
             ->toolbarActions([])
             ->recordActions([
                 ViewAction::make(),

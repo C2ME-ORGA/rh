@@ -186,6 +186,160 @@ class FilamentThemeTest extends TestCase
         }
     }
 
+    public function test_c2me_theme_tokens_meet_wcag_aa_contrast_thresholds(): void
+    {
+        $lightTokens = $this->themeTokens(':root');
+        $darkTokens = [...$lightTokens, ...$this->themeTokens(':root.dark')];
+
+        $this->assertSame('#7486A1', strtoupper($lightTokens['--c2me-control-border']));
+        $this->assertSame('#6B82AB', strtoupper($darkTokens['--c2me-control-border']));
+
+        $lightPairs = [
+            [$lightTokens, '--c2me-text', '#FFFFFF', 4.5],
+            [$lightTokens, '--c2me-text', '#F3F5F9', 4.5],
+            [$lightTokens, '--c2me-text-muted', '#FFFFFF', 4.5],
+            [$lightTokens, '--c2me-text-muted', '#F3F5F9', 4.5],
+            [$lightTokens, '--c2me-accent', '#FFFFFF', 4.5],
+            [$lightTokens, '--c2me-success', '#FFFFFF', 4.5],
+            [$lightTokens, '--c2me-success', '#F3F5F9', 4.5],
+            [$lightTokens, '--c2me-control-border', '#FFFFFF', 3.0],
+            [$lightTokens, '--c2me-control-border', '#F3F5F9', 3.0],
+            [$lightTokens, '--c2me-focus', '#FFFFFF', 3.0],
+            [$lightTokens, '--c2me-focus', '#F3F5F9', 3.0],
+        ];
+
+        $darkPairs = [
+            [$darkTokens, '--c2me-text', '#0B1630', 4.5],
+            [$darkTokens, '--c2me-text', '#102344', 4.5],
+            [$darkTokens, '--c2me-text-muted', '#0B1630', 4.5],
+            [$darkTokens, '--c2me-text-muted', '#102344', 4.5],
+            [$darkTokens, '--c2me-accent', '#0B1630', 4.5],
+            [$darkTokens, '--c2me-accent', '#102344', 4.5],
+            [$darkTokens, '--c2me-success', '#102344', 4.5],
+            [$darkTokens, '--c2me-control-border', '#0B1630', 3.0],
+            [$darkTokens, '--c2me-control-border', '#102344', 3.0],
+            [$darkTokens, '--c2me-focus', '#0B1630', 3.0],
+            [$darkTokens, '--c2me-focus', '#102344', 3.0],
+        ];
+
+        foreach ([...$lightPairs, ...$darkPairs] as [$tokens, $foreground, $background, $minimumRatio]) {
+            $ratio = $this->contrastRatio($this->resolveToken($tokens, $tokens[$foreground]), $background);
+
+            $this->assertGreaterThanOrEqual(
+                $minimumRatio,
+                $ratio,
+                "Contraste insuffisant pour {$foreground} sur {$background} : {$ratio}:1.",
+            );
+        }
+    }
+
+    public function test_theme_covers_focus_control_borders_and_responsive_tables(): void
+    {
+        $themeCss = $this->themeCss();
+
+        $this->assertStringContainsString('.fi-input-wrp:not(.fi-invalid):not(.fi-disabled)', $themeCss);
+        $this->assertStringContainsString('.fi-btn:not(.fi-color)', $themeCss);
+        $this->assertStringContainsString('.fi-checkbox-input:not(:checked)', $themeCss);
+        $this->assertStringContainsString('.fi-radio-input:not(:checked)', $themeCss);
+        $this->assertStringContainsString('.fi-callout:not(.fi-color)', $themeCss);
+        $this->assertStringNotContainsString("\n.fi-callout {", $themeCss);
+        $this->assertStringContainsString('.fi-sidebar-item-btn', $themeCss);
+        $this->assertStringContainsString('.fi-dropdown-list-item', $themeCss);
+        $this->assertStringContainsString('outline: 2px solid var(--c2me-focus);', $themeCss);
+        $this->assertStringContainsString('[class*=\':fi-visible\']', $themeCss);
+        $this->assertStringContainsString('.c2me-hide-from-2xl', $themeCss);
+        $this->assertStringContainsString('.fi-ta-content-ctn:focus-visible', $themeCss);
+        $this->assertStringContainsString('[data-scroll-region]:focus-visible', $themeCss);
+    }
+
+    public function test_both_panels_render_the_accessible_scroll_region_script(): void
+    {
+        $this->actingAs($this->userWithRole(SystemRole::Management))
+            ->get('/admin')
+            ->assertOk()
+            ->assertSee('data-c2me-scroll-regions', false);
+
+        $this->actingAs($this->userWithRole(SystemRole::Employee))
+            ->get('/employee')
+            ->assertOk()
+            ->assertSee('data-c2me-scroll-regions', false);
+    }
+
+    private function themeCss(): string
+    {
+        $themeCss = file_get_contents(base_path(PanelDefaults::VITE_THEME));
+
+        $this->assertIsString($themeCss);
+
+        return $themeCss;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function themeTokens(string $selector): array
+    {
+        $matched = preg_match(
+            '/'.preg_quote($selector, '/').'\s*\{([^}]*)\}/s',
+            $this->themeCss(),
+            $matches,
+        );
+
+        $this->assertSame(1, $matched, "Bloc CSS introuvable pour {$selector}.");
+
+        preg_match_all('/(--[a-z0-9-]+)\s*:\s*([^;]+);/i', $matches[1], $tokenMatches, PREG_SET_ORDER);
+
+        $tokens = [];
+
+        foreach ($tokenMatches as $tokenMatch) {
+            $tokens[$tokenMatch[1]] = trim($tokenMatch[2]);
+        }
+
+        return $tokens;
+    }
+
+    /**
+     * @param  array<string, string>  $tokens
+     */
+    private function resolveToken(array $tokens, string $value): string
+    {
+        $resolved = trim($value);
+
+        while (preg_match('/^var\((--[a-z0-9-]+)\)$/i', $resolved, $matches) === 1) {
+            $resolved = trim($tokens[$matches[1]] ?? $resolved);
+        }
+
+        return $resolved;
+    }
+
+    private function contrastRatio(string $foreground, string $background): float
+    {
+        $foregroundLuminance = $this->luminance($foreground);
+        $backgroundLuminance = $this->luminance($background);
+
+        return (max($foregroundLuminance, $backgroundLuminance) + 0.05)
+            / (min($foregroundLuminance, $backgroundLuminance) + 0.05);
+    }
+
+    private function luminance(string $hex): float
+    {
+        $hex = ltrim($hex, '#');
+        $channels = [
+            hexdec(substr($hex, 0, 2)) / 255,
+            hexdec(substr($hex, 2, 2)) / 255,
+            hexdec(substr($hex, 4, 2)) / 255,
+        ];
+
+        $linear = array_map(
+            fn (float $channel): float => $channel <= 0.03928
+                ? $channel / 12.92
+                : (($channel + 0.055) / 1.055) ** 2.4,
+            $channels,
+        );
+
+        return 0.2126 * $linear[0] + 0.7152 * $linear[1] + 0.0722 * $linear[2];
+    }
+
     private function panel(string $panelId): Panel
     {
         return app(PanelRegistry::class)->get($panelId);

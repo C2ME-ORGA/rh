@@ -39,6 +39,8 @@ class EmployeeResource extends Resource
 
     protected static ?string $pluralModelLabel = 'Salariés';
 
+    protected static bool $hasTitleCaseModelLabel = false;
+
     protected static ?string $slug = 'employees';
 
     public static function getEloquentQuery(): Builder
@@ -220,17 +222,20 @@ class EmployeeResource extends Resource
                     ->label('Nom d’usage')
                     ->searchable()
                     ->sortable()
-                    ->placeholder('—'),
+                    ->placeholder('—')
+                    ->visibleFrom('xl'),
                 TextColumn::make('first_names')
                     ->label('Prénom(s)')
                     ->searchable()
-                    ->sortable(),
+                    ->sortable()
+                    ->visibleFrom('xl'),
                 TextColumn::make('status')
                     ->label('Statut')
                     ->badge()
                     ->formatStateUsing(fn (mixed $state): string => self::statusLabel($state))
                     ->color(fn (mixed $state): string => self::statusColor($state)),
             ])
+            ->stackedOnMobile()
             ->defaultSort('employee_number')
             ->recordActions([
                 ViewAction::make(),

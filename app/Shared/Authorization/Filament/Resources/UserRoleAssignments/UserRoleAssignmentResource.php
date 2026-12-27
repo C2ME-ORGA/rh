@@ -39,6 +39,8 @@ class UserRoleAssignmentResource extends Resource
 
     protected static ?string $pluralModelLabel = 'Attributions de profils';
 
+    protected static bool $hasTitleCaseModelLabel = false;
+
     protected static ?string $slug = 'user-role-assignments';
 
     protected static ?string $navigationLabel = 'Attributions';
@@ -103,11 +105,13 @@ class UserRoleAssignmentResource extends Resource
                     ->sortable(),
                 TextColumn::make('employee.first_names')
                     ->label('Prénom(s) du salarié')
-                    ->placeholder('Non disponible'),
+                    ->placeholder('Non disponible')
+                    ->visibleFrom('2xl'),
                 TextColumn::make('email')
                     ->label('Adresse e-mail')
                     ->searchable()
-                    ->sortable(),
+                    ->sortable()
+                    ->visibleFrom('xl'),
                 TextColumn::make('role_display')
                     ->label('Profil actuellement attribué')
                     ->badge()
@@ -117,11 +121,16 @@ class UserRoleAssignmentResource extends Resource
                     ->label('Type de profil')
                     ->badge()
                     ->state(fn (User $record): string => self::roleTypeLabel($record))
-                    ->color(fn (string $state): string => self::roleTypeColor($state)),
+                    ->color(fn (string $state): string => self::roleTypeColor($state))
+                    ->visibleFrom('2xl'),
                 TextColumn::make('employee.employee_number')
                     ->label('Dossier salarié')
-                    ->placeholder('Aucun dossier salarié'),
+                    ->placeholder('Aucun dossier salarié')
+                    ->visibleFrom('xl')
+                    ->extraCellAttributes(['class' => 'c2me-hide-from-2xl'])
+                    ->extraHeaderAttributes(['class' => 'c2me-hide-from-2xl']),
             ])
+            ->stackedOnMobile()
             ->defaultSort('name')
             ->recordActions([
                 ViewAction::make(),

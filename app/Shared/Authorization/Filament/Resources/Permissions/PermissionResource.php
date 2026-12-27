@@ -34,6 +34,8 @@ class PermissionResource extends Resource
 
     protected static ?string $pluralModelLabel = 'Permissions';
 
+    protected static bool $hasTitleCaseModelLabel = false;
+
     protected static ?string $slug = 'permissions';
 
     protected static ?string $navigationLabel = 'Permissions';
@@ -97,32 +99,38 @@ class PermissionResource extends Resource
                 TextColumn::make('name')
                     ->label('Nom')
                     ->searchable()
-                    ->sortable(),
+                    ->sortable()
+                    ->visibleFrom('xl'),
                 TextColumn::make('domain')
                     ->label('Domaine')
                     ->searchable()
-                    ->sortable(),
+                    ->sortable()
+                    ->visibleFrom('xl'),
                 TextColumn::make('description')
                     ->label('Description')
                     ->searchable()
                     ->limit(80)
-                    ->placeholder('Non renseignée'),
+                    ->placeholder('Non renseignée')
+                    ->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('is_sensitive')
                     ->label('Sensible')
                     ->badge()
                     ->formatStateUsing(fn (bool $state): string => self::sensitiveLabel($state))
-                    ->color(fn (bool $state): string => $state ? 'danger' : 'gray'),
+                    ->color(fn (bool $state): string => $state ? 'danger' : 'gray')
+                    ->visibleFrom('xl'),
                 TextColumn::make('roles.name')
                     ->label('Profils associés')
                     ->badge()
                     ->listWithLineBreaks()
-                    ->placeholder('Aucun'),
+                    ->placeholder('Aucun')
+                    ->visibleFrom('2xl'),
                 TextColumn::make('declaration')
                     ->label('Déclaration')
                     ->badge()
                     ->state(fn (Permission $record): string => self::declarationLabel($record))
                     ->color(fn (string $state): string => $state === self::DECLARED_LABEL ? 'success' : 'warning'),
             ])
+            ->stackedOnMobile()
             ->defaultSort('code')
             ->recordActions([
                 ViewAction::make(),

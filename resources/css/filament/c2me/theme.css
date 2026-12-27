@@ -28,12 +28,16 @@
     --c2me-navy: #071D49;
     --c2me-primary: #0050D7;
     --c2me-secondary: #00A3E0;
+    --c2me-accent: #0050D7;
+    --c2me-success: #166534;
 
     --c2me-background: #F3F5F9;
     --c2me-surface: #FFFFFF;
     --c2me-text: #071D49;
     --c2me-text-muted: #5B6B88;
     --c2me-border: #D7DFEC;
+    /* Bordure des contrôles de formulaire : ≥ 3:1 sur blanc et sur #F3F5F9. */
+    --c2me-control-border: #7486A1;
     --c2me-focus: var(--c2me-primary);
 
     /* Échelle neutre Filament alignée sur les surfaces C2ME claires. */
@@ -41,7 +45,8 @@
     --gray-100: #E8EDF5;
     --gray-200: var(--c2me-border);
     --gray-300: #BCC8DA;
-    --gray-400: #8FA0B8;
+    /* Texte indicatif (placeholders) conforme AA sur blanc et sur #F3F5F9. */
+    --gray-400: #5F6F89;
     --gray-500: var(--c2me-text-muted);
     --gray-600: #475874;
     --gray-700: #34445E;
@@ -58,7 +63,18 @@
     --c2me-text: #F8FAFC;
     --c2me-text-muted: #C7D2E3;
     --c2me-border: #2B4167;
+    /* Bordure des contrôles : ≥ 3:1 sur #102344 et sur #0B1630. */
+    --c2me-control-border: #6B82AB;
     --c2me-focus: var(--c2me-secondary);
+    --c2me-accent: #8AB4FF;
+    --c2me-success: #86EFAC;
+
+    /*
+     * Palette primaire Filament en sombre : la nuance 400 est éclaircie pour
+     * conserver un contraste AA sur les états actifs (navigation, pagination,
+     * onglets) sans modifier la palette PHP de marque.
+     */
+    --primary-400: #8AB4FF;
 
     /* Échelle neutre Filament alignée sur les surfaces C2ME sombres. */
     --gray-50: #F8FAFC;
@@ -81,11 +97,14 @@
     --color-c2me-navy: var(--c2me-navy);
     --color-c2me-primary: var(--c2me-primary);
     --color-c2me-secondary: var(--c2me-secondary);
+    --color-c2me-accent: var(--c2me-accent);
+    --color-c2me-success: var(--c2me-success);
     --color-c2me-background: var(--c2me-background);
     --color-c2me-surface: var(--c2me-surface);
     --color-c2me-text: var(--c2me-text);
     --color-c2me-text-muted: var(--c2me-text-muted);
     --color-c2me-border: var(--c2me-border);
+    --color-c2me-control-border: var(--c2me-control-border);
     --color-c2me-focus: var(--c2me-focus);
 }
 
@@ -116,8 +135,12 @@
 .fi-section:not(.fi-section-not-contained).fi-aside > .fi-section-content-ctn,
 .fi-modal > .fi-modal-window-ctn > .fi-modal-window,
 .fi-dropdown .fi-dropdown-panel,
-.fi-ta-ctn,
-.fi-callout {
+.fi-ta-ctn {
+    --tw-ring-color: var(--c2me-border);
+}
+
+/* Un callout coloré conserve sa bordure sémantique Filament. */
+.fi-callout:not(.fi-color) {
     --tw-ring-color: var(--c2me-border);
 }
 
@@ -141,6 +164,23 @@ img.fi-logo {
     background-color: #FFFFFF;
 }
 
+/*
+ * Bordures des contrôles : contraste non textuel ≥ 3:1 avec les surfaces
+ * claire et sombre, hors états désactivé, invalide et focus.
+ */
+.fi-input-wrp:not(.fi-invalid):not(.fi-disabled) {
+    --tw-ring-color: var(--c2me-control-border);
+}
+
+.fi-btn:not(.fi-color) {
+    --tw-ring-color: var(--c2me-control-border);
+}
+
+.fi-checkbox-input:not(:checked):not(:indeterminate):not(.fi-invalid):not(:disabled),
+.fi-radio-input:not(:checked):not(.fi-invalid):not(:disabled) {
+    --tw-ring-color: var(--c2me-control-border);
+}
+
 /* États de focus : bleu C2ME en clair, bleu secondaire en sombre. */
 :where(
         .fi-btn,
@@ -160,6 +200,83 @@ img.fi-logo {
     --tw-ring-color: var(--c2me-focus);
 }
 
+.fi-btn:not(.fi-color):focus-visible {
+    --tw-ring-color: var(--c2me-focus);
+}
+
+.fi-checkbox-input:not(:checked):not(:indeterminate):not(.fi-invalid):not(:disabled):focus,
+.fi-radio-input:not(:checked):not(.fi-invalid):not(:disabled):focus,
+.fi-checkbox-input:checked:not(.fi-invalid):not(:disabled):focus,
+.fi-checkbox-input:indeterminate:not(.fi-invalid):not(:disabled):focus,
+.fi-radio-input:checked:not(.fi-invalid):not(:disabled):focus {
+    --tw-ring-color: var(--c2me-focus);
+}
+
+/*
+ * Composants dont le focus natif n'est qu'un changement de fond trop discret :
+ * ajout d'un contour visible et contrasté, sans réécrire le composant Filament.
+ */
+:where(
+        .fi-sidebar-item-btn,
+        .fi-sidebar-group-dropdown-trigger-btn,
+        .fi-sidebar-database-notifications-btn,
+        .fi-topbar-item-btn,
+        .fi-dropdown-list-item,
+        .fi-tabs-item,
+        .fi-tenant-menu-trigger,
+        .fi-user-menu-trigger
+    ):focus-visible {
+    outline: 2px solid var(--c2me-focus);
+    outline-offset: -2px;
+}
+
 .fi-input-wrp:not(.fi-invalid):focus-within {
     --tw-ring-color: var(--c2me-focus);
+}
+
+/* Cibles cliquables des tableaux : hauteur minimale de 24 px (WCAG 2.5.8). */
+.fi-ta-header-cell-sort-btn {
+    min-height: 1.5rem;
+}
+
+@media (max-width: 39.999rem) {
+    .fi-ta-table.fi-ta-table-stacked-on-mobile
+        > tbody
+        > tr
+        > .fi-ta-cell[class*=':fi-visible'] {
+        display: none;
+    }
+
+    .fi-ta-table.fi-ta-table-stacked-on-mobile .fi-ta-actions .fi-link {
+        min-height: 1.5rem;
+    }
+}
+
+/*
+ * Table Attributions : trois actions par ligne sur les cibles concernées.
+ * À 1024 px, les actions passent sur deux lignes pour éviter le défilement
+ * horizontal du tableau.
+ */
+@media (min-width: 64rem) and (max-width: 79.999rem) {
+    .fi-resource-user-role-assignments .fi-ta-table > tbody > tr > .fi-ta-cell .fi-ta-actions {
+        column-gap: 0.25rem;
+        row-gap: 0.5rem;
+        flex-wrap: wrap;
+        min-width: 7.5rem;
+    }
+}
+
+/* Colonne secondaire masquée à partir de 1536 px (contenu conservé dans le DOM). */
+@media (min-width: 96rem) {
+    .fi-ta-cell.c2me-hide-from-2xl,
+    .fi-ta-header-cell.c2me-hide-from-2xl {
+        display: none;
+    }
+}
+
+/* Zones de défilement horizontales rendues accessibles au clavier. */
+.fi-ta-content-ctn:focus-visible,
+[data-scroll-region]:focus-visible {
+    outline: 2px solid var(--c2me-focus);
+    outline-offset: -2px;
 }

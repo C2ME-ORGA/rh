@@ -13,6 +13,8 @@ class CreateEmployee extends CreateRecord
 {
     protected static string $resource = EmployeeResource::class;
 
+    protected static ?string $title = 'Créer un salarié';
+
     /**
      * @param  array<string, mixed>  $data
      */
