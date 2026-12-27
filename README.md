@@ -253,6 +253,7 @@ Aucun déploiement de production n'a été réalisé ou validé. Le socle prévo
 ## Limites connues
 
 - Aucune fonctionnalité métier n'est implémentée ; les dix domaines sont des squelettes.
+- Aucunes autres informations n'est prioritaires.
 - Aucun contrat, DTO, événement, listener, composant Filament par domaine ou migration de domaine réel n'existe encore ; les conventions sont couvertes via fixtures de test.
 - Les services partagés (`Authentication`, `Authorization`, `Audit`, `Storage`, `Notifications`, `Support`) ne sont pas développés ; `app/Shared` ne contient qu'un répertoire `Tests` vide.
 - `composer setup` a été validé sur clone neuf sous Herd ; `composer dev` n'a pas été exécuté intégralement. Les migrations MySQL, le fonctionnement réel de Redis et le déploiement n'ont pas été validés par cette installation.
