@@ -3,9 +3,13 @@
 namespace App\Providers\Filament;
 
 use App\Domains\Employees\Filament\Portal\Pages\EmployeeProfile;
+use App\Support\Filament\Pages\EmployeeDashboard;
 use App\Support\Filament\PanelAccess;
 use App\Support\Filament\PanelDefaults;
-use Filament\Pages\Dashboard;
+use App\Support\Filament\Widgets\EmployeeActivityPlaceholder;
+use App\Support\Filament\Widgets\EmployeeDocumentsPlaceholder;
+use App\Support\Filament\Widgets\EmployeePersonalPlaceholder;
+use App\Support\Filament\Widgets\EmployeeRequestsPlaceholder;
 use Filament\Panel;
 use Filament\PanelProvider;
 use Filament\Widgets\AccountWidget;
@@ -21,11 +25,15 @@ class EmployeePanelProvider extends PanelProvider
                 ->brandName('RH C2ME — Espace salarié'),
         )
             ->pages([
-                Dashboard::class,
+                EmployeeDashboard::class,
                 EmployeeProfile::class,
             ])
             ->widgets([
                 AccountWidget::class,
+                EmployeePersonalPlaceholder::class,
+                EmployeeRequestsPlaceholder::class,
+                EmployeeDocumentsPlaceholder::class,
+                EmployeeActivityPlaceholder::class,
             ]);
     }
 }

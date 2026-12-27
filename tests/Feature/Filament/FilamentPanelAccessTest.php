@@ -7,11 +7,12 @@ use App\Domains\Employees\Filament\Resources\Employees\EmployeeResource;
 use App\Models\User;
 use App\Shared\Authorization\Enums\SystemRole;
 use App\Shared\Authorization\Models\Role;
+use App\Support\Filament\Pages\AdminDashboard;
+use App\Support\Filament\Pages\EmployeeDashboard;
 use App\Support\Filament\PanelAccess;
 use Database\Seeders\Authorization\AuthorizationSeeder;
 use Filament\Auth\Pages\Login;
 use Filament\Facades\Filament;
-use Filament\Pages\Dashboard;
 use Filament\Panel;
 use Filament\PanelRegistry;
 use Filament\Widgets\AccountWidget;
@@ -133,13 +134,13 @@ class FilamentPanelAccessTest extends TestCase
         $this->assertFalse($employee->isDefault());
 
         $this->assertContains(EmployeeResource::class, $admin->getResources());
-        $this->assertContains(Dashboard::class, $admin->getPages());
+        $this->assertContains(AdminDashboard::class, $admin->getPages());
         $this->assertContains(AccountWidget::class, $admin->getWidgets());
         $this->assertContains(FilamentInfoWidget::class, $admin->getWidgets());
 
         $this->assertNotContains(EmployeeResource::class, $employee->getResources());
         $this->assertSame([], $employee->getResources());
-        $this->assertContains(Dashboard::class, $employee->getPages());
+        $this->assertContains(EmployeeDashboard::class, $employee->getPages());
         $this->assertContains(EmployeeProfile::class, $employee->getPages());
         $this->assertContains(AccountWidget::class, $employee->getWidgets());
         $this->assertNotContains(FilamentInfoWidget::class, $employee->getWidgets());
