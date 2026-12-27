@@ -3,7 +3,7 @@
 namespace Tests\Feature\Filament;
 
 use App\Support\Filament\DomainComponentDiscovery;
-use Filament\Pages\Dashboard;
+use App\Support\Filament\Pages\AdminDashboard;
 use Filament\Panel;
 use Filament\PanelRegistry;
 use Filament\Widgets\AccountWidget;
@@ -175,7 +175,7 @@ class DomainComponentDiscoveryTest extends TestCase
         $this->assertSame('admin', $panel->getPath());
         $this->assertTrue($panel->isDefault());
 
-        $this->assertContains(Dashboard::class, $panel->getPages());
+        $this->assertContains(AdminDashboard::class, $panel->getPages());
         $this->assertContains(AccountWidget::class, $panel->getWidgets());
         $this->assertContains(FilamentInfoWidget::class, $panel->getWidgets());
 

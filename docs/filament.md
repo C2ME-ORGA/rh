@@ -2,7 +2,7 @@
 
 Documentation des panels Filament séparés et des Resources Authorization du LOT 6.2 de RC-243 : configuration, contrôle d’accès par profil, permissions, séparation des ressources et tests.
 
-> **Périmètre actuel** : les LOT 1 à 6.2 de RC-243 sont implémentés. Les panels Administration et Salarié sont créés et protégés par profil, et le panel Salarié propose une page personnelle en lecture seule `/employee/mon-dossier`. Le LOT 6.2 ajoute dans le panel Administration trois Resources d’habilitation : `RoleResource` et `PermissionResource` en consultation, `UserRoleAssignmentResource` pour consulter les attributions et attribuer, changer ou retirer les profils système. Le LOT 1 — Socle graphique Filament C2ME ajoute le thème CSS partagé, la palette C2ME, les logos horizontaux et les modes clair/sombre/système communs aux deux panels (voir section 4).
+> **Périmètre actuel** : les LOT 1 à 6.2 de RC-243 sont implémentés. Les panels Administration et Salarié sont créés et protégés par profil, et le panel Salarié propose une page personnelle en lecture seule `/employee/mon-dossier`. Le LOT 6.2 ajoute dans le panel Administration trois Resources d’habilitation : `RoleResource` et `PermissionResource` en consultation, `UserRoleAssignmentResource` pour consulter les attributions et attribuer, changer ou retirer les profils système. Le LOT 1 — Socle graphique Filament C2ME ajoute le thème CSS partagé, la palette C2ME, les logos horizontaux et les modes clair/sombre/système communs aux deux panels (voir section 4). Le LOT 2 ajoute les dashboards dédiés `AdminDashboard` et `EmployeeDashboard`, avec leurs zones de widgets placeholder sans donnée métier (voir section 4).
 
 ## 1. Vue d’ensemble des panels
 
@@ -137,8 +137,26 @@ Les deux panneaux démarrent en mode système (`ThemeMode::System`) et proposent
 
 Chaque provider conserve sa configuration propre :
 
-- **Administration** : panel par défaut, Dashboard, widgets `AccountWidget` et `FilamentInfoWidget`, puis découverte des composants Filament des domaines via `DomainComponentDiscovery`.
-- **Salarié** : panel non par défaut, libellé `RH C2ME — Espace salarié`, Dashboard standard et widget `AccountWidget` uniquement. Aucune découverte de domaine n’est appliquée à ce panel.
+- **Administration** : panel par défaut, page `AdminDashboard`, widgets `AccountWidget`, `FilamentInfoWidget` et les trois placeholders `AdminSummaryPlaceholder`, `AdminActionsPlaceholder` et `AdminActivityPlaceholder`, puis découverte des composants Filament des domaines via `DomainComponentDiscovery`.
+- **Salarié** : panel non par défaut, libellé `RH C2ME — Espace salarié`, page `EmployeeDashboard`, page personnelle `EmployeeProfile`, widget `AccountWidget` et les quatre placeholders `EmployeePersonalPlaceholder`, `EmployeeRequestsPlaceholder`, `EmployeeDocumentsPlaceholder` et `EmployeeActivityPlaceholder`. Aucune découverte de domaine n’est appliquée à ce panel.
+
+### Dashboards personnalisés (LOT 2)
+
+Les deux pages d’accueil remplacent `Filament\Pages\Dashboard` sans modifier sa classe vendor :
+
+- `App\Support\Filament\Pages\AdminDashboard` (`/admin`) : titre « Tableau de bord », sous-titre « Vue d’ensemble de l’espace Administration », rangée dédiée pour `AccountWidget` et `FilamentInfoWidget`, puis grille responsive à 1 colonne sur mobile, 2 sur tablette et 3 sur bureau pour les zones `Synthèse générale`, `À traiter` et `Activité récente`.
+- `App\Support\Filament\Pages\EmployeeDashboard` (`/employee`) : titre « Mon espace salarié », sous-titre « Bienvenue dans votre espace personnel. », rangée dédiée pour `AccountWidget`, puis grille responsive à 1 colonne sur mobile et 2 sur tablette/bureau pour les zones `Mes informations`, `Mes démarches`, `Mes documents` et `Mon activité`.
+
+Les vues d’accueil dédiées sont `resources/views/filament/pages/admin-dashboard-hero.blade.php` et `resources/views/filament/pages/employee-dashboard-hero.blade.php`. Les widgets placeholder héritent de `App\Support\Filament\Widgets\DashboardPlaceholderWidget` et partagent la vue `resources/views/filament/widgets/dashboard-placeholder.blade.php`. Chaque placeholder affiche un titre, une description courte, l’indication discrète « À venir » et aucune donnée métier, aucun compteur, aucun graphique et aucune information personnelle. Le placeholder `EmployeePersonalPlaceholder` n’interroge pas le modèle `Employee`.
+
+Les dashboards ne surchargent pas `getWidgets()` : ils conservent la liste des widgets du panel via la méthode héritée, puis répartissent uniquement l’affichage entre la rangée des widgets natifs et la grille des placeholders. Les widgets métier découverts dans `app/Domains/<Domaine>/Filament/Widgets/` restent donc automatiquement rattachés au panel Administration.
+
+Pour ajouter ultérieurement un widget métier :
+
+- **Administration** : placer le widget dans `app/Domains/<Domaine>/Filament/Widgets/`, il sera découvert via `DomainComponentDiscovery` et rendu dans la grille principale `AdminDashboard`. Un widget propre au panel peut sinon être ajouté explicitement dans `AdminPanelProvider::panel()`.
+- **Salarié** : enregistrer explicitement le widget dans `EmployeePanelProvider::panel()` ; aucune découverte automatique n’est appliquée à ce panel. Ne pas placer de widget salarié dans `app/Domains/*/Filament/Widgets/` car il serait découvert par l’Administration.
+- Ne pas dupliquer un widget déjà enregistré au panel dans la liste explicite des widgets natifs du dashboard. Les widgets `AccountWidget` et `FilamentInfoWidget` restent réservés respectivement aux emplacements prévus par chaque dashboard.
+- Concevoir les widgets métier avec leurs propres permissions, requêtes et contrats publics ; les dashboards ne doivent contenir aucune logique métier.
 
 ## 5. Répartition des ressources et de la navigation
 
@@ -150,9 +168,12 @@ Chaque provider conserve sa configuration propre :
 | `UserRoleAssignmentResource` - Attributions (`/admin/user-role-assignments`) | Oui, enregistrée explicitement | Non |
 | `AuditActivityResource` - Journal d'audit (`/admin/audit-events`) | Oui, enregistrée explicitement, profil `technical_admin` uniquement | Non |
 | `EmployeeProfile` - Mon dossier (`/employee/mon-dossier`) | Non | Oui, enregistrée explicitement |
-| Dashboard standard | Oui | Oui |
+| `AdminDashboard` — Tableau de bord (`/admin`) | Oui | Non |
+| `EmployeeDashboard` — Mon espace salarié (`/employee`) | Non | Oui |
 | `AccountWidget` | Oui | Oui |
 | `FilamentInfoWidget` | Oui | Non |
+| Placeholders `AdminSummaryPlaceholder`, `AdminActionsPlaceholder`, `AdminActivityPlaceholder` | Oui | Non |
+| Placeholders `EmployeePersonalPlaceholder`, `EmployeeRequestsPlaceholder`, `EmployeeDocumentsPlaceholder`, `EmployeeActivityPlaceholder` | Non | Oui |
 | Pages techniques / ressources d’administration | Oui | Non |
 
 Le panel Salarié expose une page minimale en lecture seule `App\Domains\Employees\Filament\Portal\Pages\EmployeeProfile`, enregistrée explicitement dans `EmployeePanelProvider`. Elle n’est pas placée dans `Filament/Pages` afin de ne pas être découverte dans le panel Administration. Elle vérifie `employees.self.view` via `EmployeePolicy::viewOwnProfile`, récupère exclusivement l’`Employee` dont `user_id` correspond à l’utilisateur authentifié, n’accepte aucun identifiant depuis l’URL ou le navigateur et n’affiche aucune donnée bancaire. Sans dossier associé, elle affiche un état explicite sans données. Le masquage ou l’absence d’un élément de navigation ne constitue jamais un contrôle d’accès ; les Policies et contrôles serveur restent appliqués.
@@ -199,11 +220,15 @@ L’action `remove` affiche une confirmation renforcée avec le nom de la cible,
 
 ## 6. Sécurité et tests
 
-Tests dédiés : `FilamentThemeTest`, `FilamentPanelAccessTest`, `EmployeeProfilePageTest`, `AuthorizationResourcesTest`, `UserRoleAssignmentResourceTest` et `UserRoleAssignmentActionsTest`.
+Tests dédiés : `FilamentDashboardTest`, `FilamentThemeTest`, `FilamentPanelAccessTest`, `DomainComponentDiscoveryTest`, `EmployeeProfilePageTest`, `AuthorizationResourcesTest`, `UserRoleAssignmentResourceTest` et `UserRoleAssignmentActionsTest`.
 
 Ils vérifient avec les profils, permissions et rôles réellement persistés (sans `Gate::define()`) :
 
 - accès autorisé et refus 403 pour chaque combinaison profil × panel ;
+- enregistrement des dashboards et widgets dans le panel attendu, sans duplication ni fuite entre Administration et Salarié ;
+- conservation de `AccountWidget`, `FilamentInfoWidget` en Administration uniquement, des pages `EmployeeDashboard` et `EmployeeProfile` côté Salarié, et de la découverte automatique Administration ;
+- rendu des titres, sous-titres, zones placeholder et indication « À venir », thème C2ME et grilles responsives ;
+- absence de données personnelles et de requête sur `employees` depuis les placeholders Salarié ;
 - redirection des invités vers `/admin/login` et `/employee/login` ;
 - impossibilité de franchir un panel par URL directe (`/admin/employees`, `/admin`, `/employee`) ;
 - refus d’un identifiant de panel inconnu ;
@@ -232,6 +257,7 @@ composer analyse
 
 ## 7. Limites actuelles
 
+- Les dashboards Administration et Salarié ne contiennent que des placeholders de présentation : aucune statistique RH, aucun indicateur de paie, de présence, de congés, de chantier ou de production, aucun graphique métier, aucune notification métier et aucune donnée fictive ne sont affichés. Les widgets métier restent à développer dans des tickets dédiés.
 - Le panel Salarié propose une page personnelle en lecture seule ; la modification des données personnelles, les données bancaires personnelles et une éventuelle capacité `employees.self.update` ne sont pas implémentées.
 - Dans le panel Administration, `RoleResource` et `PermissionResource` sont en consultation seule : la création, la modification et la suppression des profils ou des permissions ne sont pas disponibles. `authorization.roles.manage` et `authorization.permissions.manage` restent déclarées sans interface de mutation associée.
 - `UserRoleAssignmentResource` ne propose que l’attribution, le changement et le retrait de profils système via `RoleAssignmentService`. Aucun profil personnalisé n’est assignable, aucun historique d’audit n’est conservé, aucune révocation globale de session n’est effectuée et aucune suppression ou désactivation de compte n’est exposée.

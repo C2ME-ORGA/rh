@@ -7,9 +7,12 @@ use App\Shared\Authorization\Filament\Resources\Permissions\PermissionResource;
 use App\Shared\Authorization\Filament\Resources\Roles\RoleResource;
 use App\Shared\Authorization\Filament\Resources\UserRoleAssignments\UserRoleAssignmentResource;
 use App\Support\Filament\DomainComponentDiscovery;
+use App\Support\Filament\Pages\AdminDashboard;
 use App\Support\Filament\PanelAccess;
 use App\Support\Filament\PanelDefaults;
-use Filament\Pages\Dashboard;
+use App\Support\Filament\Widgets\AdminActionsPlaceholder;
+use App\Support\Filament\Widgets\AdminActivityPlaceholder;
+use App\Support\Filament\Widgets\AdminSummaryPlaceholder;
 use Filament\Panel;
 use Filament\PanelProvider;
 use Filament\Widgets\AccountWidget;
@@ -26,7 +29,7 @@ class AdminPanelProvider extends PanelProvider
                 ->path(PanelAccess::ADMIN),
         )
             ->pages([
-                Dashboard::class,
+                AdminDashboard::class,
             ])
             ->resources([
                 RoleResource::class,
@@ -37,6 +40,9 @@ class AdminPanelProvider extends PanelProvider
             ->widgets([
                 AccountWidget::class,
                 FilamentInfoWidget::class,
+                AdminSummaryPlaceholder::class,
+                AdminActionsPlaceholder::class,
+                AdminActivityPlaceholder::class,
             ]);
 
         return app(DomainComponentDiscovery::class)->discover($panel);

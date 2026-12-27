@@ -1,0 +1,26 @@
+@php
+    use Filament\Support\Icons\Heroicon;
+@endphp
+
+<x-filament::section class="fi-dashboard-hero fi-dashboard-hero-admin">
+    <div class="flex items-start gap-4">
+        <span class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-c2me-primary/10 text-c2me-primary">
+            <x-filament::icon :icon="Heroicon::OutlinedPresentationChartBar" class="h-6 w-6" />
+        </span>
+
+        <div class="min-w-0 space-y-1.5">
+            <p class="text-xs font-semibold uppercase tracking-[0.18em] text-c2me-primary">
+                Administration
+            </p>
+
+            <h2 class="text-lg font-semibold text-c2me-text sm:text-xl">
+                Bienvenue dans votre espace de gestion
+            </h2>
+
+            <p class="max-w-3xl text-sm leading-6 text-c2me-text-muted">
+                Retrouvez ici les prochaines synthèses et activités de l’administration. Les zones réservées
+                seront enrichies progressivement par les widgets métier dédiés.
+            </p>
+        </div>
+    </div>
+</x-filament::section>
