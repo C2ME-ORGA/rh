@@ -3,6 +3,7 @@
 namespace App\Support\Filament;
 
 use App\Support\Filament\Auth\AuditLogin;
+use Filament\Enums\ThemeMode;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
@@ -17,9 +18,48 @@ use Illuminate\View\Middleware\ShareErrorsFromSession;
 
 final class PanelDefaults
 {
+    public const string VITE_THEME = 'resources/css/filament/c2me/theme.css';
+
+    public const string LOGO_LIGHT = 'images/logo_wide.png';
+
+    public const string LOGO_DARK = 'images/logo_wide_white.png';
+
+    public const string LOGO_HEIGHT = '3rem';
+
+    /**
+     * Palette primaire C2ME ancrée sur #0050D7 (teinte 600) pour conserver
+     * des boutons principaux conformes à la marque et accessibles (AA).
+     *
+     * @var array<int, string>
+     */
+    public const array PRIMARY_PALETTE = [
+        50 => '#E8F1FF',
+        100 => '#D0E2FF',
+        200 => '#A6C8FF',
+        300 => '#73A7FF',
+        400 => '#3D7FF0',
+        500 => '#1F66E0',
+        600 => '#0050D7',
+        700 => '#0042B3',
+        800 => '#06358C',
+        900 => '#0A2B69',
+        950 => '#071D49',
+    ];
+
     public static function configure(Panel $panel): Panel
     {
         return $panel
+            ->viteTheme(self::VITE_THEME)
+            ->colors([
+                'primary' => self::PRIMARY_PALETTE,
+            ])
+            ->darkMode()
+            ->themeSwitcher()
+            ->defaultThemeMode(ThemeMode::System)
+            ->sidebarCollapsibleOnDesktop()
+            ->brandLogo(fn (): string => asset(self::LOGO_LIGHT))
+            ->darkModeBrandLogo(fn (): string => asset(self::LOGO_DARK))
+            ->brandLogoHeight(self::LOGO_HEIGHT)
             ->login(AuditLogin::class)
             ->middleware([
                 DisableBladeIconComponents::class,
