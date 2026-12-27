@@ -19,7 +19,7 @@
 
         <div class="rounded-xl border border-dashed border-c2me-border bg-c2me-background/60 px-4 py-4">
             <div class="flex items-start gap-3">
-                <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-c2me-primary/10 text-c2me-primary">
+                <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-c2me-primary/10 text-c2me-accent">
                     <x-filament::icon :icon="Heroicon::OutlinedClock" class="h-4 w-4" />
                 </span>
 

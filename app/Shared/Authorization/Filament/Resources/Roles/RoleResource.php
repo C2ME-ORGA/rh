@@ -29,6 +29,8 @@ class RoleResource extends Resource
 
     protected static ?string $pluralModelLabel = 'Profils';
 
+    protected static bool $hasTitleCaseModelLabel = false;
+
     protected static ?string $slug = 'roles';
 
     protected static ?string $navigationLabel = 'Profils';
@@ -100,7 +102,8 @@ class RoleResource extends Resource
                     ->label('Description')
                     ->searchable()
                     ->limit(80)
-                    ->placeholder('Non renseignée'),
+                    ->placeholder('Non renseignée')
+                    ->visibleFrom('2xl'),
                 TextColumn::make('is_system')
                     ->label('Statut')
                     ->badge()
@@ -108,11 +111,13 @@ class RoleResource extends Resource
                     ->color(fn (bool $state): string => $state ? 'success' : 'warning'),
                 TextColumn::make('users_count')
                     ->label('Utilisateurs')
-                    ->counts('users'),
+                    ->counts('users')
+                    ->visibleFrom('xl'),
                 TextColumn::make('permissions_count')
                     ->label('Permissions')
                     ->counts('permissions'),
             ])
+            ->stackedOnMobile()
             ->defaultSort('code')
             ->recordActions([
                 ViewAction::make(),

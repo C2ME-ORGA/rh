@@ -1,8 +1,8 @@
-# Panels Filament — Administration et Salarié (RC-243)
+# Panels Filament — Administration et Salarié (RC-243) — Thème C2ME
 
-Documentation des panels Filament séparés et des Resources Authorization du LOT 6.2 de RC-243 : configuration, contrôle d’accès par profil, permissions, séparation des ressources et tests.
+Documentation des panels Filament séparés, des Resources Authorization du LOT 6.2 de RC-243 et du thème graphique C2ME : configuration, contrôle d’accès par profil, séparation des ressources, thème partagé, accessibilité, responsive et tests.
 
-> **Périmètre actuel** : les LOT 1 à 6.2 de RC-243 et le LOT 3 — Dashboards sont implémentés. Les panels Administration et Salarié sont créés et protégés par profil, et le panel Salarié propose une page personnelle en lecture seule `/employee/mon-dossier`. Le LOT 6.2 ajoute dans le panel Administration trois Resources d’habilitation : `RoleResource` et `PermissionResource` en consultation, `UserRoleAssignmentResource` pour consulter les attributions et attribuer, changer ou retirer les profils système. Le LOT 1 — Socle graphique Filament C2ME ajoute le thème CSS partagé, la palette C2ME, les logos horizontaux et les modes clair/sombre/système communs aux deux panels (voir section 4). Le LOT 2 ajoute les dashboards dédiés `AdminDashboard` et `EmployeeDashboard`. Le LOT 3 ajoute les widgets métier effectifs et répartition par établissement pour la Direction, l’activité récente et la disponibilité Audit pour l’Administrateur technique, ainsi que le résumé du dossier personnel salarié. Les fonctionnalités métier non disponibles restent explicitement signalées « Fonctionnalité non disponible ».
+> **Périmètre actuel** : les LOT 1 à 6.2 de RC-243 et les LOT 1 à 4 du thème Filament C2ME sont implémentés. Les panels Administration et Salarié sont créés et protégés par profil, et le panel Salarié propose une page personnelle en lecture seule `/employee/mon-dossier`. Le LOT 6.2 ajoute dans le panel Administration trois Resources d’habilitation : `RoleResource` et `PermissionResource` en consultation, `UserRoleAssignmentResource` pour consulter les attributions et attribuer, changer ou retirer les profils système. Le LOT 1 — Socle graphique Filament C2ME ajoute le thème CSS partagé, la palette C2ME, les logos horizontaux et les modes clair/sombre/système communs aux deux panels (voir section 4). Les LOT 2 et 3 ajoutent les dashboards dédiés `AdminDashboard` et `EmployeeDashboard`, les widgets métier effectifs et répartition par établissement pour la Direction, l’activité récente et la disponibilité Audit pour l’Administrateur technique, ainsi que le résumé du dossier personnel salarié. Les fonctionnalités métier non disponibles restent explicitement signalées « Fonctionnalité non disponible ». Le LOT 4 — Audit visuel, accessibilité et finalisation complète le thème partagé : contrastes des contrôles, états de focus, callouts sémantiques, tableaux responsives, régions de défilement accessibles au clavier, harmonisation des écrans et recette documentée (sections 4 à 8).
 
 ## 1. Vue d’ensemble des panels
 
@@ -77,7 +77,13 @@ Le thème CSS dédié est `resources/css/filament/c2me/theme.css`. Il n’utilis
 - déclare explicitement des sources Tailwind ciblées : classes PHP et vues Blade de `app/Domains`, `app/Shared`, `app/Support/Filament`, ainsi que les vues `resources/views/filament`, `resources/views/livewire` et `resources/views/components`. Les vues générales du frontend (`welcome.blade.php`) et les e-mails ne sont pas scannés par ce thème, et aucun chemin `vendor` n’est ajouté ;
 - centralise les tokens C2ME et les relie aux variables Filament (`--gray-*`, `--color-c2me-*`) ;
 - adapte les surfaces principales (`fi-body`, `fi-topbar`, `fi-sidebar`, `fi-simple-main`, cartes, modales, menus, tableaux) en clair et en sombre ;
-- renforce les états de focus sans réécrire les composants Filament.
+- renforce les états de focus sans réécrire les composants Filament : anneau C2ME sur les boutons, liens, champs, pagination, onglets et interrupteurs, contour visible de 2 px sur les éléments de navigation et de menu dont le focus natif n’est qu’un changement de fond (`fi-sidebar-item-btn`, `fi-dropdown-list-item`, `fi-tabs-item`, etc.) ;
+- renforce les bordures des contrôles de formulaire (champs, boutons neutres, cases à cocher, boutons radio) avec `--c2me-control-border` pour un contraste non textuel d’au moins 3:1, sans écraser les états invalide, désactivé ou de focus ;
+- conserve les bordures sémantiques des callouts colorés Filament (`:not(.fi-color)`) tout en alignant les bordures neutres sur la palette C2ME ;
+- empile les tableaux Filament sur mobile (`stackedOnMobile()`), masque les colonnes secondaires selon les points de rupture, autorise le retour à la ligne des actions de la table Attributions à 1024 px et applique la classe `c2me-hide-from-2xl` pour les colonnes secondaires masquées à partir de 1536 px ;
+- rend les zones de défilement horizontal des tableaux accessibles au clavier via un script de rendu partagé (`resources/views/filament/partials/scroll-regions.blade.php`, hook Filament `panels::scripts.after`) : `tabindex="0"`, `role="region"` et libellé ARIA sont ajoutés uniquement quand la zone déborde réellement, puis retirés sinon ; il s’applique aux deux panels et aux re-rendus Livewire ;
+- utilise `--gray-400` clair `#5F6F89` pour les textes indicatifs (placeholders) avec contraste AA, et `--primary-400` sombre `#8AB4FF` pour les états actifs en mode sombre ;
+- rétablit une casse de titre naturelle en français sur les Resources (`hasTitleCaseModelLabel = false`) et des cibles cliquables d’au moins 24 px pour les en-têtes de tri et les actions de tableau empilées sur mobile.
 
 L’entrée CSS est déclarée dans l’inventaire Vite de `vite.config.js` à côté de `resources/css/app.css` et `resources/js/app.js`. La compilation s’effectue avec `npm run build` et génère une entrée `theme` dans `public/build/manifest.json` (répertoire ignoré par Git).
 
@@ -88,25 +94,34 @@ L’entrée CSS est déclarée dans l’inventaire Vite de `vite.config.js` à c
 | `--c2me-navy` | `#071D49` | `#071D49` | Bleu marine de marque |
 | `--c2me-primary` | `#0050D7` | `#0050D7` | Bleu principal, actions primaires |
 | `--c2me-secondary` | `#00A3E0` | `#00A3E0` | Bleu secondaire, focus en sombre |
+| `--c2me-accent` | `#0050D7` | `#8AB4FF` | Texte et icônes d’accent sur surfaces teintées (AA dans les deux modes) |
+| `--c2me-success` | `#166534` | `#86EFAC` | Indicateurs positifs (effectifs actifs) |
 | `--c2me-background` | `#F3F5F9` | `#0B1630` | Fond des pages |
 | `--c2me-surface` | `#FFFFFF` | `#102344` | Surfaces : barre supérieure, latérale, cartes, connexion |
 | `--c2me-text` | `#071D49` | `#F8FAFC` | Texte principal |
 | `--c2me-text-muted` | `#5B6B88` | `#C7D2E3` | Texte secondaire |
-| `--c2me-border` | `#D7DFEC` | `#2B4167` | Bordures et séparateurs des surfaces |
-| `--c2me-focus` | `#0050D7` | `#00A3E0` | Anneaux et contours de focus |
+| `--c2me-border` | `#D7DFEC` | `#2B4167` | Bordures décoratives et séparateurs des surfaces |
+| `--c2me-control-border` | `#7486A1` | `#6B82AB` | Bordure des contrôles de formulaire et boutons neutres (≥ 3:1) |
+| `--c2me-focus` | `#0050D7` | `#00A3E0` | Anneaux, contours et zones de focus |
 
 La palette primaire PHP est ancrée sur `#0050D7` (teinte `600`) pour que les boutons principaux conservent exactement la couleur de marque avec un texte clair accessible (contraste supérieur à 4,5:1). Les nuances `50` à `950` sont centralisées dans `PanelDefaults::PRIMARY_PALETTE`.
 
-Les couleurs sémantiques Filament (`success`, `warning`, `danger`, `info`) ne sont pas surchargées. L’échelle neutre Filament (`--gray-*`) est ajustée par mode pour les surfaces, textes, bordures et états désactivés ; en sombre, le texte principal des classes `text-white` utilise `#F8FAFC`. La propriété `color-scheme` suit le mode actif.
+Les couleurs sémantiques Filament (`success`, `warning`, `danger`, `info`) ne sont pas surchargées ; les callouts colorés conservent donc leur bordure et leurs teintes sémantiques. L’échelle neutre Filament (`--gray-*`) est ajustée par mode pour les surfaces, textes, bordures et états désactivés ; en sombre, le texte principal des classes `text-white` utilise `#F8FAFC`. La propriété `color-scheme` suit le mode actif. En mode sombre, `--primary-400` est surchargé à `#8AB4FF` pour les états actifs Filament (navigation, pagination, onglets) sans modifier la palette PHP de marque.
 
-Contrastes vérifiés :
+Contrastes vérifiés (formule WCAG 2.2, valeurs calculées sur les tokens finaux et contrôlées par `FilamentThemeTest`) :
 
-- texte principal clair `#071D49` sur `#FFFFFF` : 17,31:1 et sur `#F3F5F9` : 15,90:1 ;
-- texte secondaire clair `#5B6B88` sur `#FFFFFF` : 5,36:1 et sur `#F3F5F9` : 4,92:1 ;
-- focus clair `#0050D7` sur `#FFFFFF` : 6,76:1 et sur `#F3F5F9` : 6,21:1 ;
-- texte principal sombre `#F8FAFC` sur `#0B1630` : 18,17:1 et sur `#102344` : 15,83:1 ;
-- texte secondaire sombre `#C7D2E3` sur `#102344` : 10,96:1 et sur `#0B1630` : 12,58:1 ;
-- focus sombre `#00A3E0` sur `#102344` : 5,85:1 et sur `#0B1630` : 6,72:1.
+- texte principal clair `#071D49` sur `#FFFFFF` : 16,39:1 et sur `#F3F5F9` : 15,02:1 ;
+- texte secondaire clair `#5B6B88` sur `#FFFFFF` : 5,38:1 et sur `#F3F5F9` : 4,93:1 ;
+- accent clair et focus clair `#0050D7` sur `#FFFFFF` : 6,71:1 et sur `#F3F5F9` : 6,15:1 ;
+- bordure de contrôle claire `#7486A1` sur `#FFFFFF` : 3,71:1 et sur `#F3F5F9` : 3,39:1 ;
+- succès clair `#166534` sur `#FFFFFF` : 7,13:1 et sur `#F3F5F9` : 6,53:1 ;
+- texte principal sombre `#F8FAFC` sur `#0B1630` : 17,13:1 et sur `#102344` : 14,91:1 ;
+- texte secondaire sombre `#C7D2E3` sur `#102344` : 10,22:1 et sur `#0B1630` : 11,74:1 ;
+- accent sombre `#8AB4FF` sur `#102344` : 7,47:1 ;
+- focus sombre `#00A3E0` sur `#102344` : 5,44:1 et sur `#0B1630` : 6,24:1 ;
+- bordure de contrôle sombre `#6B82AB` sur `#102344` : 4,02:1 et sur `#0B1630` : 4,61:1 ;
+- succès sombre `#86EFAC` sur `#102344` : 11,11:1 ;
+- placeholder clair `#5F6F89` sur `#FFFFFF` : 5,10:1 et sur `#F3F5F9` : 4,67:1.
 
 ### Logos officiels
 
@@ -127,13 +142,68 @@ Les deux panneaux démarrent en mode système (`ThemeMode::System`) et proposent
 
 - Ajouter ou ajuster un token dans `resources/css/filament/c2me/theme.css` ; ne pas dupliquer de valeurs hexadécimales dans les composants.
 - Ne pas réintroduire de couleur primaire propre à un panneau : toute nouvelle couleur de marque passe par le socle partagé.
-- Conserver les couleurs sémantiques Filament (`success`, `warning`, `danger`, `info`).
-- Ne pas modifier les fichiers du thème Filament dans `vendor/` ni recopier leurs règles ; surcharger uniquement les tokens ou les surfaces nécessaires.
+- Conserver les couleurs sémantiques Filament (`success`, `warning`, `danger`, `info`) et ne pas neutraliser leurs bordures dans les callouts colorés.
+- Ne pas modifier les fichiers du thème Filament dans `vendor/` ni recopier leurs règles ; surcharger uniquement les tokens, surfaces, bordures de contrôle, focus et règles de densité nécessaires.
 - Placer les composants de domaine dans `app/Domains/<Domaine>/Filament/...` ou `app/Shared/.../Filament/...` et leurs vues dédiées dans `resources/views/filament`, `resources/views/livewire` ou `resources/views/components` : ils sont couverts par les sources Tailwind déclarées.
 - Pour une classe réellement dynamique non détectable statiquement (par exemple construite par concaténation), préférer une classe statique complète ou déclarer explicitement les classes nécessaires avec `@source inline(...)` dans le thème, sans élargir les sources à tout `resources/views` ou `vendor`.
 - Ne pas ajouter de police distante ; Filament fournit Inter Variable localement et aucune police externe n’est chargée.
 - Ne pas créer de mécanisme de persistance du thème autre que `filament:theme:mode`.
+- Ne pas ajouter de styles de couleur en dur dans les vues Blade : utiliser les classes/tokens C2ME ou les composants Filament natifs (`x-filament::section`, `x-filament::badge`, `x-filament::callout`, `x-filament::button`, `x-filament::link`).
 - Après une personnalisation, exécuter `npm run build`, les tests Filament et `vendor\bin\pint --test`.
+
+### Règles de création de composants Filament
+
+- Réutiliser en priorité les composants natifs Filament (sections, badges, boutons, liens, callouts, modales, notifications, tableaux, formulaires) et leurs API plutôt que de recréer des équivalents HTML.
+- Les vues Blade propres au thème ou aux widgets doivent rester dans `resources/views/filament` (ou `resources/views/components` / `resources/views/livewire`) et réutiliser les tokens C2ME.
+- Respecter la hiérarchie : un seul `h1` par page (fourni par Filament), les sections de page en `h2`, les sections de widgets en `h3` via `heading-tag="h3"`.
+- Les titres de Resources restent en casse de phrase française (`hasTitleCaseModelLabel = false`) ; ne pas réintroduire de titre en capitalisation anglaise (« Journal D'audit »).
+- Les actions et badges doivent toujours porter un texte ou un libellé accessible ; ne jamais transmettre une information uniquement par la couleur.
+- Les états d’erreur utilisent `x-filament::callout` avec `color="danger"` et `role="alert"` ; les états vides, refus et « Fonctionnalité non disponible » restent explicites et distincts des erreurs techniques.
+- Ne pas ajouter de fonctionnalité métier ni de nouvel écran sans ticket : les règles ci-dessus s’appliquent aux composants futurs autorisés.
+
+### Bonnes pratiques pour les formulaires
+
+- Utiliser les champs Filament natifs avec `label()` explicite et des messages d’aide courts (`helperText`).
+- Conserver les sections de formulaire (`Section::columns(2)`) : Filament les passe automatiquement en une colonne sous le point de rupture `lg`, ce qui évite les champs écrasés sur mobile.
+- Ne pas supprimer les attributs `required`, les règles de validation ou les états `disabled` portés par les Actions/Policies.
+- Les champs désactivés, invalides et en focus conservent les styles natifs Filament ; le thème ne remplace que la couleur de bordure au repos (`--c2me-control-border`) et l’anneau de focus (`--c2me-focus`).
+- Les données sensibles (coordonnées bancaires) restent dans leurs pages et permissions dédiées ; ne pas les afficher dans les listes, widgets ou messages.
+
+### Bonnes pratiques pour les tableaux
+
+- Activer `stackedOnMobile()` sur toute liste destinée à être consultée sur mobile ; les colonnes deviennent des blocs étiquetés.
+- Déclarer les colonnes secondaires avec `visibleFrom('xl')` ou `visibleFrom('2xl')` lorsque la largeur bureau/tablette est insuffisante ; les colonnes techniques peuvent être `toggleable(isToggledHiddenByDefault: true)` pour rester disponibles via le gestionnaire de colonnes.
+- Ne pas masquer une colonne indispensable à l’identification (matricule, nom, code, résultat) pour gagner de la place.
+- Pour les tableaux comportant plusieurs actions par ligne (Attributions), autoriser le retour à la ligne des actions à 1024 px plutôt que de provoquer un défilement horizontal ; conserver les libellés d’actions.
+- Les régions de défilement horizontales des tableaux doivent rester accessibles au clavier : le script partagé ajoute `tabindex="0"`, `role="region"` et un libellé lorsqu’un débordement existe ; toute nouvelle zone de défilement personnalisée doit porter `data-scroll-region`, `role="region"`, un `aria-label` et `tabindex="0"`.
+- Les en-têtes de tri et actions de tableau doivent conserver une cible d’au moins 24 px (règle de thème pour les en-têtes et liens d’actions empilés sur mobile).
+
+### Bonnes pratiques responsive
+
+- Points de rupture de référence vérifiés : mobile 375 px et 430 px, tablette 768 px et 1024 px, desktop 1440 px et 1920 px.
+- Les grilles de dashboards et sections Filament gèrent les colonnes responsive ; ne pas forcer de largeur fixe en pixels sur les cartes, widgets ou tableaux.
+- Pour les contenus longs (libellés d’établissement, noms, actions), privilégier `min-w-0`, `break-words`, `flex-1` et les badges `shrink-0` plutôt que `truncate` sur les informations métier importantes.
+- Tester le débordement horizontal de page et des tableaux à chaque modification de colonne ou de libellé ; aucun débordement de page n’est admis aux largeurs de référence.
+- Le tableau Activité récente Audit reste volontairement une région de défilement horizontal sur mobile (quatre colonnes, largeur minimale lisible) ; il est focusable et étiqueté pour les lecteurs d’écran et le clavier.
+
+### Règles d’accessibilité (WCAG 2.2 AA)
+
+- Tout texte visible doit atteindre 4,5:1 (3:1 pour les grands textes) ; les tokens C2ME sont couverts par les tests de contraste de `FilamentThemeTest`.
+- Les contrôles interactifs (champs, cases, boutons neutres) doivent conserver une bordure d’au moins 3:1 avec les surfaces claire et sombre ; le focus doit rester visible par anneau ou contour `--c2me-focus` (2 px).
+- Ne pas supprimer les contours de focus natifs ; si un composant Filament n’a qu’un changement de fond discret au focus, compléter par le contour partagé du thème.
+- La navigation clavier, l’ordre de tabulation, le lien d’évitement « Aller au contenu », les libellés de champs, les messages d’erreur, les rôles ARIA et le piège de focus des modales sont fournis par Filament : ne pas les réimplémenter ; vérifier leur non-régression.
+- Les icônes décoratives sont masquées aux technologies d’assistance (`aria-hidden`) ; les boutons icône seule doivent conserver un libellé accessible (API Filament ou `aria-label`).
+- Les messages d’erreur asynchrones utilisent `role="alert"` ; les états de chargement natifs Filament fournissent `role="status"` et `aria-busy`.
+- Respecter `prefers-reduced-motion` (géré par Filament) et ne pas introduire d’animation non essentielle.
+- Ne pas corriger une anomalie fonctionnelle ou de sécurité hors périmètre dans le thème : la signaler.
+
+### Comportements à préserver pour les futurs domaines
+
+- La séparation des panels et les contrôles serveur (`canAccessPanel()`, Policies, permissions, `visibleTo`, restrictions Audit) restent inchangés ; le thème n’est qu’une couche de présentation.
+- La confidentialité des données Audit et des coordonnées bancaires ne doit jamais être contournée par un widget ou une vue.
+- Le tableau Audit conserve ses colonnes techniques masquées par défaut mais disponibles via le gestionnaire de colonnes ; toute nouvelle colonne doit être classée primaire ou secondaire selon les règles ci-dessus.
+- Les deux panels partagent le même thème, les mêmes tokens et le même script de régions de défilement ; ne pas créer de thème concurrent par panneau.
+- Les tests d’architecture, de sécurité et d’isolation existants restent la référence ; le thème ne doit pas introduire de dépendance inter-domaines.
 
 Chaque provider conserve sa configuration propre :
 
@@ -147,7 +217,7 @@ Les deux pages d’accueil remplacent `Filament\Pages\Dashboard` sans modifier s
 - `App\Support\Filament\Pages\AdminDashboard` (`/admin`) : titre « Tableau de bord », sous-titre « Vue d’ensemble de l’espace Administration », rangée dédiée pour `AccountWidget` et `FilamentInfoWidget`, puis grille responsive à 1 colonne sur mobile, 2 sur tablette et 3 sur bureau.
 - `App\Support\Filament\Pages\EmployeeDashboard` (`/employee`) : titre « Mon espace salarié », sous-titre « Bienvenue dans votre espace personnel. », rangée dédiée pour `AccountWidget`, puis grille responsive à 1 colonne sur mobile et 2 sur tablette/bureau.
 
-Les vues d’accueil dédiées sont `resources/views/filament/pages/admin-dashboard-hero.blade.php` et `resources/views/filament/pages/employee-dashboard-hero.blade.php`.
+Les vues d’accueil dédiées sont `resources/views/filament/pages/admin-dashboard-hero.blade.php` et `resources/views/filament/pages/employee-dashboard-hero.blade.php`. Depuis le LOT 4, les deux blocs d’accueil ont la même composition responsive (icône au-dessus du texte sur mobile, alignement horizontal à partir de `sm`), une hiérarchie `h1` de page / `h2` d’accueil / `h3` de widget, et réutilisent les tokens d’accent, de succès et de texte secondaire du thème.
 
 Les dashboards ne surchargent pas `getWidgets()` : ils conservent la liste des widgets du panel via la méthode héritée, puis répartissent uniquement l’affichage entre la rangée des widgets natifs et la grille principale. Les widgets métier découverts dans `app/Domains/<Domaine>/Filament/Widgets/` restent donc automatiquement rattachés au panel Administration.
 
@@ -172,6 +242,7 @@ Les dashboards ne surchargent pas `getWidgets()` : ils conservent la liste des w
 - DTO `final readonly` : `EmployeeWorkforceSummaryData`, `EmployeeEstablishmentCountData` et `EmployeeSelfSummaryData`, sans dépendance Eloquent ni modèle dans leur signature.
 - Les widgets Audit sont dans `App\Shared\Audit\Filament\Widgets` et consomment les services de lecture Audit existants (`AuditEventReader`, `AuditDiagnosticsService`) sans accès direct à Spatie Activitylog, à `activity_log` ni aux modèles/builder internes. Aucun comportement existant du domaine Audit n’est modifié.
 - Les widgets métier utilisent le chargement lazy natif Filament, sans polling, et gèrent des états distincts : chargement (placeholder Filament), absence de données, erreur technique rattrapée et signalée sans être transformée en état vide, accès refusé (widget masqué par `canView()` et refus 403 en appel Livewire direct), fonctionnalité non disponible (placeholder) et données partielles (champ « Non renseigné »).
+- Les états d’erreur des widgets utilisent le callout Filament `color="danger"` avec `role="alert"` et un texte explicite ; ils restent distincts des états vides. Les listes de contrôles et de répartition appliquent `min-w-0`, `flex-1`, `break-words` et des badges `shrink-0` pour absorber les libellés longs sans débordement. L’effectif actif utilise le token sémantique `--c2me-success`. Le tableau « Activité récente Audit » reste une région de défilement horizontal sur mobile, avec `role="region"`, `aria-label`, `tabindex="0"` et `data-scroll-region` (focus visible et défilement clavier).
 - Les vues spécifiques sont `resources/views/filament/widgets/employee-workforce-summary.blade.php`, `employee-establishment-distribution.blade.php`, `employee-self-summary.blade.php`, `audit-recent-activity.blade.php` et `audit-availability.blade.php`.
 - Les widgets placeholder restants héritent de `App\Support\Filament\Widgets\DashboardPlaceholderWidget` et partagent `resources/views/filament/widgets/dashboard-placeholder.blade.php`. Le badge « Fonctionnalité non disponible » et la liste des fonctionnalités concernées remplacent l’ancienne mention « À venir ». Les placeholders remplacés (`AdminSummaryPlaceholder`, `AdminActivityPlaceholder`, `EmployeePersonalPlaceholder`) ont été supprimés.
 
@@ -204,6 +275,20 @@ Pour ajouter ultérieurement un widget métier :
 | Pages techniques / ressources d’administration | Oui | Non |
 
 Le panel Salarié expose une page minimale en lecture seule `App\Domains\Employees\Filament\Portal\Pages\EmployeeProfile`, enregistrée explicitement dans `EmployeePanelProvider`. Elle n’est pas placée dans `Filament/Pages` afin de ne pas être découverte dans le panel Administration. Elle vérifie `employees.self.view` via `EmployeePolicy::viewOwnProfile`, récupère exclusivement l’`Employee` dont `user_id` correspond à l’utilisateur authentifié, n’accepte aucun identifiant depuis l’URL ou le navigateur et n’affiche aucune donnée bancaire. Sans dossier associé, elle affiche un état explicite sans données. Le masquage ou l’absence d’un élément de navigation ne constitue jamais un contrôle d’accès ; les Policies et contrôles serveur restent appliqués.
+
+### Tableaux et responsive (LOT 4)
+
+Les cinq listes administratives utilisent `stackedOnMobile()` : sous 640 px, chaque enregistrement est présenté en blocs étiquetés. Entre 640 px et 1279 px (tablette), les colonnes secondaires sont masquées ou simplifiées par `visibleFrom()` ; sur mobile empilé, la règle de thème masque aussi les cellules marquées `*:fi-visible` pour conserver la même hiérarchie d’information.
+
+| Resource | Colonnes principales toujours visibles | Colonnes secondaires responsive |
+|---|---|---|
+| `EmployeeResource` | Matricule, Nom de naissance, Statut, actions | Nom d’usage et Prénom(s) à partir de `xl` (1280 px) |
+| `AuditActivityResource` | Date et heure, Action, Résultat, action Voir | Type d’acteur, Acteur et Motif d’échec à partir de `xl` ; Type de ressource, Identifiant ressource, Adresse IP, Correlation ID et Event UUID `toggleable` masqués par défaut (gestionnaire de colonnes) |
+| `RoleResource` | Code, Nom, Statut, Permissions, actions | Utilisateurs à partir de `xl` ; Description à partir de `2xl` (1536 px) |
+| `PermissionResource` | Code, Déclaration, actions | Nom, Domaine et Sensible à partir de `xl` ; Profils associés à partir de `2xl` ; Description `toggleable` masquée par défaut (gestionnaire de colonnes) |
+| `UserRoleAssignmentResource` | Nom, Profil actuellement attribué, actions | Adresse e-mail et Dossier salarié à partir de `xl` (Dossier masqué à partir de `2xl` par `c2me-hide-from-2xl` au profit de Prénom(s) et Type de profil) ; Prénom(s) du salarié et Type de profil à partir de `2xl` |
+
+À 1024 px, les actions de la table Attributions (jusqu’à trois actions par ligne) passent sur deux lignes (`flex-wrap` et `min-width` encadrés dans le thème) au lieu de provoquer un débordement horizontal. Les zones `.fi-ta-content-ctn` réellement débordantes sont rendues focusables par le script partagé de régions de défilement ; les en-têtes de tri et actions mobiles respectent une cible minimale de 24 px. Les titres de Resources sont en casse de phrase française via `hasTitleCaseModelLabel = false` et le titre de création salarié est « Créer un salarié ».
 
 ### Resources Authorization (LOT 6.2)
 
@@ -247,7 +332,7 @@ L’action `remove` affiche une confirmation renforcée avec le nom de la cible,
 
 ## 6. Sécurité et tests
 
-Tests dédiés : `FilamentDashboardTest`, `DashboardWidgetsTest`, `FilamentThemeTest`, `FilamentPanelAccessTest`, `DomainComponentDiscoveryTest`, `EmployeeProfilePageTest`, `AuthorizationResourcesTest`, `UserRoleAssignmentResourceTest` et `UserRoleAssignmentActionsTest`.
+Tests dédiés : `FilamentDashboardTest`, `DashboardWidgetsTest`, `FilamentThemeTest`, `FilamentResponsiveTablesTest`, `FilamentPanelAccessTest`, `DomainComponentDiscoveryTest`, `EmployeeProfilePageTest`, `EmployeeFilamentResourceTest`, `AuthorizationResourcesTest`, `UserRoleAssignmentResourceTest`, `UserRoleAssignmentActionsTest` et `AuditActivityResourceTest`.
 
 Ils vérifient avec les profils, permissions et rôles réellement persistés (sans `Gate::define()`) :
 
@@ -262,6 +347,10 @@ Ils vérifient avec les profils, permissions et rôles réellement persistés (s
 - résumé salarié limité au seul `user_id` authentifié, insensible aux paramètres navigateur, sans requête sur `employee_bank_details`, avec états vides et refus sans permission ;
 - états d’erreur techniques distincts des états vides pour les widgets effectifs, salarié et Audit ;
 - chargement lazy natif Filament sans polling et absence d’accès direct aux implémentations internes Audit ;
+- tokens C2ME et contrastes AA (textes, accents, bordures de contrôle, focus) dans les modes clair et sombre ;
+- présence des règles de focus, bordures de contrôle, callouts sémantiques, colonnes responsives et régions de défilement dans le thème partagé ;
+- rendu du script partagé de régions de défilement sur les deux panels ;
+- casse de phrase des titres de Resources et configuration responsive des colonnes des cinq tables administratives (`stackedOnMobile`, `visibleFrom`, colonnes techniques masquées par défaut, attrs de masquage `c2me-hide-from-2xl`).
 - redirection des invités vers `/admin/login` et `/employee/login` ;
 - impossibilité de franchir un panel par URL directe (`/admin/employees`, `/admin`, `/employee`) ;
 - refus d’un identifiant de panel inconnu ;
@@ -286,6 +375,9 @@ php artisan test --do-not-cache-result --filter=Employee
 php artisan test --do-not-cache-result
 vendor\bin\pint --test
 composer analyse
+composer validate
+npm run build
+git diff --check
 ```
 
 ## 7. Limites actuelles
@@ -300,3 +392,31 @@ composer analyse
 - Les tests s’exécutent sur SQLite `:memory:` ; le retrait concurrent est simulé séquentiellement et ne prouve ni `lockForUpdate()`, ni les deadlocks, ni les courses multi-connexions. La validation réelle de concurrence MariaDB/MySQL est reportée à une étape d’intégration dédiée. La configuration de session en production (base de données/Redis) n’est pas validée par ces tests.
 - Les fichiers de logos officiels fournis sont des PNG RGBA (`logo_wide.png`, `logo_wide_white.png`, `logo_carre.png`, `logo_carre_white.png`) et non les fichiers `.webp` initialement annoncés ; ils sont versionnés et utilisés sous leur nom réel sans conversion.
 - Les sources Tailwind du thème sont volontairement limitées aux répertoires de composants et vues des panneaux (`resources/views/filament`, `resources/views/livewire`, `resources/views/components`) ; toute nouvelle vue de panneau doit respecter ces emplacements pour être couverte.
+- La recette visuelle du LOT 4 a été réalisée sur des rendus HTML générés en environnement de test SQLite `:memory:` puis chargés dans Chrome headless (clair/sombre, 375/430/768/1024/1440/1920 px), avec un contrôle complémentaire de la page de connexion servie par Herd. Elle ne remplace pas une navigation authentifiée interactive complète sur MySQL, ni un contrôle avec un lecteur d’écran réel (NVDA/VoiceOver) ou un outil d’audit automatique type axe-core.
+- Les modales, notifications et messages de validation reposent sur les composants natifs Filament 5 ; leur présence, leurs rôles ARIA et leurs focus sont couverts par les tests Filament et la lecture du contrat vendor, mais n’ont pas fait l’objet d’une capture interactive dédiée dans un navigateur authentifié. Toute évolution future de Filament nécessite de rejouer cette vérification.
+- Le mode système est vérifié par les tests Filament (mode par défaut `ThemeMode::System` et présence du sélecteur) et par le script natif Filament `prefers-color-scheme` ; les captures de recette ont été réalisées en clair et en sombre par application de la classe `.dark`.
+- Le script de régions de défilement est un enrichissement progressif : sans JavaScript, les tableaux restent lisibles et utilisables, mais les zones `.fi-ta-content-ctn` débordantes ne reçoivent pas `tabindex` ni `role="region"`. Le widget Activité récente Audit conserve ses attributs statiques indépendamment de JavaScript.
+- Le thème ne modifie pas les composants natifs Filament pour les états désactivés, erreurs de formulaire, modales, notifications ou sélecteurs avancés ; il s’appuie sur leurs styles et comportements d’accessibilité natifs complétés par les tokens C2ME.
+
+## 8. Recette LOT 4 — résultats et limites de contrôle
+
+### Méthode
+
+- Inventaire de toutes les interfaces Filament existantes : 19 pages/vues rendues (dashboards Administration Direction et Administrateur technique, dashboard Salarié, Mon dossier, Ressources Employees liste/création/consultation/modification/coordonnées bancaires, Journal d’audit liste/consultation, Profils liste/consultation, Permissions liste/consultation, Attributions liste/consultation, pages de connexion Administration et Salarié) et composants de widgets.
+- Contrôle statique et tests automatisés : `FilamentThemeTest`, `FilamentResponsiveTablesTest`, `FilamentDashboardTest`, `DashboardWidgetsTest`, `FilamentPanelAccessTest`, `AuditActivityResourceTest`, `AuthorizationResourcesTest`, `UserRoleAssignmentActionsTest`, `UserRoleAssignmentResourceTest`, `EmployeeProfilePageTest`, `EmployeeFilamentResourceTest`, puis suite complète, Pint, PHPStan/Larastan, Composer validate, build Vite et `git diff --check`.
+- Contrôle rendu navigateur : génération de captures HTML des pages via Laravel en SQLite `:memory:` avec le CSS compilé par Vite, chargement dans Chrome headless aux largeurs 375, 430, 768, 1024, 1440 et 1920 px en clair et en sombre, mesure des débordements horizontaux, contraste des textes visibles (algorithme WCAG appliqué aux couleurs calculées) et contrôle des focus clavier sur les pages représentatives. Un contrôle complémentaire de `/admin/login` a été effectué sur le serveur Herd local.
+
+### Résultats
+
+- **Thèmes** : 19 pages × 2 modes × 6 largeurs contrôlées sans défaut de contraste textuel détecté sur les textes visibles après stabilisation des transitions ; tokens principaux, secondaires, accent, succès, focus et bordures de contrôle conformes AA (contrastes détaillés section 4). Bordures de contrôle renforcées sur champs, boutons neutres, cases et radios ; callouts colorés préservés ; logo sombre sur support blanc limité au branding.
+- **Responsive** : aucun débordement horizontal de page aux six largeurs ; les cinq tables tiennent dans leur conteneur à 768, 1024, 1440 et 1920 px après masquage responsive des colonnes secondaires et retour à la ligne des actions Attributions à 1024 px ; les listes sont empilées et compactées sur mobile (375/430 px). Les grilles de dashboards passent de 1 à 2/3 colonnes selon les points de rupture prévus.
+- **Accessibilité** : hiérarchie de titres vérifiée (`h1` unique par page, `h2` de sections, `h3` de widgets) ; champs de formulaire étiquetés ; boutons icône et liens de marque nommés ; focus clavier visible sur les liens de navigation latérale, menus, onglets et champs ; régions de défilement des tableaux focusables lorsque nécessaire ; erreurs des widgets annoncées par `role="alert"` ; états vides et refus explicites distincts.
+- **États contrôlés** : chargement lazy Filament, états vides, erreurs techniques (callouts danger), refus d’accès (widgets masqués et 403 Livewire), placeholders « Fonctionnalité non disponible », formulaires en lecture seule avec champs désactivés, modales de confirmation des actions d’attribution (couvertes par les tests Livewire et le contrat Filament natif).
+- **Corrections principales** : tokens accent/succès/bordure de contrôle, placeholder AA, palette primaire sombre active, focus visible des éléments de navigation/menus, bordure des callouts colorés préservée, erreurs widgets en callout Filament, tableaux responsives et colonnes secondaires, action wrapping Attributions à 1024 px, masquage `2xl` de la colonne Dossier salarié au profit des colonnes d’identité, scroll régions clavier, cibles 24 px, casse française des titres, hero Administration harmonisé sur mobile, titre « Créer un salarié ».
+
+### Limites de vérification
+
+- Pas de session authentifiée réelle sur la base MySQL locale ni de parcours interactif complet des modales/notifications dans un navigateur ; ces éléments sont couverts par les tests Livewire/Pest et le comportement natif Filament.
+- Pas de test avec un lecteur d’écran réel ni d’outil axe-core ; les contrôles ARIA/focus reposent sur le HTML rendu, les styles calculés et les tests.
+- Les contrastes des éléments générés uniquement à l’état ouvert (menus déroulants, modales, notifications) ne sont pas mesurés par le scan des pages au repos ; ils s’appuient sur les tokens C2ME et les composants natifs Filament.
+- Le rendu réel sur un appareil mobile physique, les navigateurs autres que Chromium et les états de zoom 200/400 % n’ont pas été testés.

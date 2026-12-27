@@ -14,9 +14,13 @@
         @if ($state === 'forbidden')
             <p class="text-sm text-c2me-text-muted">Accès refusé : la consultation des salariés n’est pas autorisée.</p>
         @elseif ($state === 'error')
-            <div role="alert" class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
-                Impossible de charger la synthèse des effectifs pour le moment.
-            </div>
+            <x-filament::callout
+                color="danger"
+                role="alert"
+                :icon="Heroicon::OutlinedExclamationTriangle"
+                icon-color="danger"
+                description="Impossible de charger la synthèse des effectifs pour le moment."
+            />
         @elseif ($state === 'empty' || $summary === null)
             <p class="rounded-xl border border-dashed border-c2me-border bg-c2me-background/60 px-4 py-4 text-sm text-c2me-text-muted">
                 Aucun salarié enregistré dans le périmètre autorisé.
@@ -29,7 +33,7 @@
                 </div>
                 <div class="rounded-xl border border-c2me-border bg-c2me-background/60 px-4 py-3">
                     <dt class="text-xs font-medium uppercase tracking-wide text-c2me-text-muted">Actifs</dt>
-                    <dd class="mt-1 text-2xl font-semibold text-green-700 dark:text-green-300">{{ $summary->activeCount }}</dd>
+                    <dd class="mt-1 text-2xl font-semibold text-c2me-success">{{ $summary->activeCount }}</dd>
                 </div>
                 <div class="rounded-xl border border-c2me-border bg-c2me-background/60 px-4 py-3">
                     <dt class="text-xs font-medium uppercase tracking-wide text-c2me-text-muted">Inactifs</dt>
