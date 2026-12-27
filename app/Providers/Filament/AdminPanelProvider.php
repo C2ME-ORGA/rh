@@ -12,7 +12,6 @@ use App\Support\Filament\PanelDefaults;
 use Filament\Pages\Dashboard;
 use Filament\Panel;
 use Filament\PanelProvider;
-use Filament\Support\Colors\Color;
 use Filament\Widgets\AccountWidget;
 use Filament\Widgets\FilamentInfoWidget;
 
@@ -24,10 +23,7 @@ class AdminPanelProvider extends PanelProvider
             $panel
                 ->default()
                 ->id(PanelAccess::ADMIN)
-                ->path(PanelAccess::ADMIN)
-                ->colors([
-                    'primary' => Color::Amber,
-                ]),
+                ->path(PanelAccess::ADMIN),
         )
             ->pages([
                 Dashboard::class,

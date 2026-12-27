@@ -8,7 +8,6 @@ use App\Support\Filament\PanelDefaults;
 use Filament\Pages\Dashboard;
 use Filament\Panel;
 use Filament\PanelProvider;
-use Filament\Support\Colors\Color;
 use Filament\Widgets\AccountWidget;
 
 class EmployeePanelProvider extends PanelProvider
@@ -19,10 +18,7 @@ class EmployeePanelProvider extends PanelProvider
             $panel
                 ->id(PanelAccess::EMPLOYEE)
                 ->path(PanelAccess::EMPLOYEE)
-                ->brandName('RH C2ME — Espace salarié')
-                ->colors([
-                    'primary' => Color::Emerald,
-                ]),
+                ->brandName('RH C2ME — Espace salarié'),
         )
             ->pages([
                 Dashboard::class,
