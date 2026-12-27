@@ -23,6 +23,7 @@ abstract class EmployeeTestCase extends TestCase
     {
         parent::setUp();
 
+        $this->rollBackOpenDatabaseTransactions();
         $this->seed(AuthorizationSeeder::class);
     }
 

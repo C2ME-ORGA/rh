@@ -1,0 +1,156 @@
+<?php
+
+namespace App\Listeners;
+
+use App\Models\User;
+use App\Shared\Audit\Contracts\AuditLogger;
+use App\Shared\Audit\Data\AuditEventData;
+use App\Shared\Audit\Enums\AuditActorType;
+use App\Shared\Audit\Enums\AuditFailureReason;
+use App\Shared\Audit\Enums\AuditOutcome;
+use App\Support\Filament\Auth\AuditLogin;
+use Illuminate\Auth\Events\CurrentDeviceLogout;
+use Illuminate\Auth\Events\Failed;
+use Illuminate\Auth\Events\Login;
+use Illuminate\Auth\Events\Logout;
+use Illuminate\Auth\SessionGuard;
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Support\Facades\Auth;
+use Throwable;
+
+final class AuditAuthenticationListener
+{
+    public function __construct(
+        private readonly AuditLogger $audit,
+    ) {}
+
+    public function handleLogin(Login $event): void
+    {
+        $user = $this->resolveUser($event->user);
+
+        if (! $user instanceof User) {
+            return;
+        }
+
+        try {
+            $this->audit->record(new AuditEventData(
+                action: 'authentication.login_succeeded',
+                actorType: AuditActorType::User,
+                actorId: $this->userId($user),
+                subjectType: User::class,
+                subjectId: $this->userId($user),
+                ipAddress: $this->ipAddress(),
+                properties: [
+                    'source' => 'web',
+                    'operation' => 'login',
+                ],
+            ));
+        } catch (Throwable $exception) {
+            $this->invalidateAuthenticationAfterAuditFailure($event->guard);
+
+            throw $exception;
+        }
+    }
+
+    public function handleFailed(Failed $event): void
+    {
+        $request = app()->bound('request') ? request() : null;
+        $failureReason = AuditFailureReason::AuthenticationFailed;
+
+        if ($request !== null && $request->attributes->get(AuditLogin::PANEL_ACCESS_DENIED_ATTRIBUTE) === true) {
+            $failureReason = AuditFailureReason::AuthorizationDenied;
+        }
+
+        $request?->attributes->remove(AuditLogin::PANEL_ACCESS_DENIED_ATTRIBUTE);
+
+        $this->audit->record(new AuditEventData(
+            action: 'authentication.login_failed',
+            actorType: AuditActorType::Anonymous,
+            outcome: AuditOutcome::Failure,
+            failureReason: $failureReason,
+            ipAddress: $this->ipAddress(),
+            properties: [
+                'source' => 'web',
+                'operation' => 'login',
+            ],
+        ));
+    }
+
+    public function handleLogout(Logout $event): void
+    {
+        $this->recordLogout($event->user);
+    }
+
+    public function handleCurrentDeviceLogout(CurrentDeviceLogout $event): void
+    {
+        $this->recordLogout($event->user);
+    }
+
+    private function recordLogout(Authenticatable $user): void
+    {
+        $user = $this->resolveUser($user);
+
+        if (! $user instanceof User) {
+            return;
+        }
+
+        $this->audit->record(new AuditEventData(
+            action: 'authentication.logout',
+            actorType: AuditActorType::User,
+            actorId: $this->userId($user),
+            subjectType: User::class,
+            subjectId: $this->userId($user),
+            ipAddress: $this->ipAddress(),
+            properties: [
+                'source' => 'web',
+                'operation' => 'logout',
+            ],
+        ));
+    }
+
+    private function resolveUser(Authenticatable $user): ?User
+    {
+        return $user instanceof User ? $user : null;
+    }
+
+    private function userId(User $user): int
+    {
+        $id = filter_var($user->getKey(), FILTER_VALIDATE_INT);
+
+        if ($id === false || $id < 1) {
+            throw new \LogicException('Un événement Audit d’authentification exige un utilisateur avec un identifiant positif.');
+        }
+
+        return $id;
+    }
+
+    private function ipAddress(): ?string
+    {
+        return app()->bound('request') ? request()->ip() : null;
+    }
+
+    private function invalidateAuthenticationAfterAuditFailure(string $guardName): void
+    {
+        try {
+            $guard = Auth::guard($guardName);
+
+            if ($guard instanceof SessionGuard) {
+                $guard->getCookieJar()->unqueue($guard->getRecallerName());
+            }
+        } catch (Throwable $cleanupException) {
+            report($cleanupException);
+        }
+
+        try {
+            Auth::forgetGuards();
+
+            if (app()->bound('session')) {
+                $session = app('session')->driver();
+                $session->invalidate();
+                $session->regenerateToken();
+            }
+        } catch (Throwable $cleanupException) {
+            report($cleanupException);
+        }
+    }
+}

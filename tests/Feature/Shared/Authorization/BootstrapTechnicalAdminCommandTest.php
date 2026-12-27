@@ -17,6 +17,7 @@ class BootstrapTechnicalAdminCommandTest extends TestCase
     {
         parent::setUp();
 
+        $this->rollBackOpenDatabaseTransactions();
         $this->seed(AuthorizationSeeder::class);
     }
 
@@ -32,6 +33,8 @@ class BootstrapTechnicalAdminCommandTest extends TestCase
             ->assertSuccessful();
 
         $this->assertSame($this->technicalAdminRoleId(), $target->fresh()?->role_id);
+        $this->assertDatabaseCount('activity_log', 1);
+        $this->assertDatabaseHas('activity_log', ['description' => 'authorization.role_assigned']);
     }
 
     public function test_command_refuses_when_confirmation_is_declined(): void

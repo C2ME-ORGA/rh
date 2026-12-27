@@ -2,6 +2,7 @@
 
 namespace App\Providers\Filament;
 
+use App\Shared\Audit\Filament\Resources\AuditActivities\AuditActivityResource;
 use App\Shared\Authorization\Filament\Resources\Permissions\PermissionResource;
 use App\Shared\Authorization\Filament\Resources\Roles\RoleResource;
 use App\Shared\Authorization\Filament\Resources\UserRoleAssignments\UserRoleAssignmentResource;
@@ -35,6 +36,7 @@ class AdminPanelProvider extends PanelProvider
                 RoleResource::class,
                 PermissionResource::class,
                 UserRoleAssignmentResource::class,
+                AuditActivityResource::class,
             ])
             ->widgets([
                 AccountWidget::class,

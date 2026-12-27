@@ -228,17 +228,13 @@ class EmployeeNumberAndLifecycleTest extends EmployeeTestCase
 
     public function test_employee_number_generator_refuses_call_outside_transaction(): void
     {
-        DB::rollBack();
+        $this->assertSame(0, DB::connection()->transactionLevel());
 
         try {
-            $this->assertSame(0, DB::connection()->transactionLevel());
-
             app(EmployeeNumberGenerator::class)->next();
             $this->fail('La génération hors transaction aurait dû être refusée.');
         } catch (LogicException $exception) {
             $this->assertStringContainsString('transaction', $exception->getMessage());
-        } finally {
-            DB::beginTransaction();
         }
 
         $this->assertSame(0, (int) DB::table('employee_number_sequences')->where('id', 1)->value('last_number'));

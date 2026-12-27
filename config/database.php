@@ -114,6 +114,22 @@ return [
             // 'trust_server_certificate' => env('DB_TRUST_SERVER_CERTIFICATE', 'false'),
         ],
 
+        'audit_restore' => [
+            'driver' => env('AUDIT_RESTORE_DB_DRIVER', 'mysql'),
+            'host' => env('AUDIT_RESTORE_DB_HOST', '127.0.0.1'),
+            'port' => env('AUDIT_RESTORE_DB_PORT', '3306'),
+            'database' => env('AUDIT_RESTORE_DB_DATABASE', 'rh_c2me_restore'),
+            'username' => env('AUDIT_RESTORE_DB_USERNAME'),
+            'password' => env('AUDIT_RESTORE_DB_PASSWORD'),
+            'unix_socket' => '',
+            'charset' => 'utf8mb4',
+            'collation' => 'utf8mb4_unicode_ci',
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'strict' => true,
+            'engine' => null,
+        ],
+
     ],
 
     /*

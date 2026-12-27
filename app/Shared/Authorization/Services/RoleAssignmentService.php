@@ -3,6 +3,9 @@
 namespace App\Shared\Authorization\Services;
 
 use App\Models\User;
+use App\Shared\Audit\Contracts\AuditTransactionManager;
+use App\Shared\Audit\Data\AuditEventData;
+use App\Shared\Audit\Enums\AuditActorType;
 use App\Shared\Authorization\Contracts\AuthorizationService;
 use App\Shared\Authorization\Enums\SystemRole;
 use App\Shared\Authorization\Exceptions\ActorNotAuthorizedException;
@@ -13,10 +16,14 @@ use App\Shared\Authorization\Exceptions\SelfRoleModificationException;
 use App\Shared\Authorization\Exceptions\TargetUserNotFoundException;
 use App\Shared\Authorization\Models\Role;
 use App\Shared\Authorization\Support\AuthorizationPermissions;
+use Closure;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Contracts\Database\ConcurrencyErrorDetector;
+use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
+use LogicException;
+use Throwable;
 
 final class RoleAssignmentService
 {
@@ -25,62 +32,117 @@ final class RoleAssignmentService
     public function __construct(
         private readonly AuthorizationService $authorization,
         private readonly SystemRoleLock $roles,
+        private readonly AuditTransactionManager $auditTransactions,
+        private readonly ConcurrencyErrorDetector $concurrency,
     ) {}
 
     public function assign(User $target, SystemRole $role): User
     {
-        return $this->mutate($target, $role, targetMustAlreadyHaveRole: false);
+        return $this->mutate(
+            $target,
+            $role,
+            targetMustAlreadyHaveRole: false,
+            action: 'authorization.role_assigned',
+            operation: 'assign',
+        );
     }
 
     public function change(User $target, SystemRole $role): User
     {
-        return $this->mutate($target, $role, targetMustAlreadyHaveRole: true);
+        return $this->mutate(
+            $target,
+            $role,
+            targetMustAlreadyHaveRole: true,
+            action: 'authorization.role_changed',
+            operation: 'change',
+        );
     }
 
     public function remove(User $target): User
     {
-        return $this->mutate($target, null, targetMustAlreadyHaveRole: true);
+        return $this->mutate(
+            $target,
+            null,
+            targetMustAlreadyHaveRole: true,
+            action: 'authorization.role_removed',
+            operation: 'remove',
+        );
     }
 
     private function mutate(
         User $target,
         ?SystemRole $role,
         bool $targetMustAlreadyHaveRole,
+        string $action,
+        string $operation,
     ): User {
         $actorId = $this->authenticatedActorId();
+        $ipAddress = app()->bound('request') ? request()->ip() : null;
 
-        return DB::transaction(function () use ($actorId, $target, $role, $targetMustAlreadyHaveRole): User {
-            $technicalAdminRole = $this->roles->lock(SystemRole::TechnicalAdmin);
+        return $this->runWithRetries(fn (): User => $this->auditTransactions->run(
+            operation: function (ConnectionInterface $connection) use ($actorId, $target, $role, $targetMustAlreadyHaveRole): User {
+                $technicalAdminRole = $this->roles->lock(SystemRole::TechnicalAdmin);
 
-            [$lockedActor, $lockedTarget] = $this->lockUsers($actorId, $target);
+                [$lockedActor, $lockedTarget] = $this->lockUsers($actorId, $target);
 
-            $this->authorizeActor($lockedActor);
+                $this->authorizeActor($lockedActor);
 
-            if ((int) $lockedActor->getKey() === (int) $lockedTarget->getKey()) {
-                throw new SelfRoleModificationException;
+                if ((int) $lockedActor->getKey() === (int) $lockedTarget->getKey()) {
+                    throw new SelfRoleModificationException;
+                }
+
+                $this->guardTargetRoleState($lockedTarget, $targetMustAlreadyHaveRole);
+
+                $requestedRole = null;
+
+                if ($role instanceof SystemRole) {
+                    $requestedRole = $role === SystemRole::TechnicalAdmin
+                        ? $technicalAdminRole
+                        : $this->roles->lock($role);
+                }
+
+                $desiredRoleId = $requestedRole instanceof Role
+                    ? (int) $requestedRole->getKey()
+                    : null;
+
+                $this->guardLastTechnicalAdmin($lockedTarget, $technicalAdminRole, $desiredRoleId);
+
+                $lockedTarget->role_id = $desiredRoleId;
+                $lockedTarget->save();
+
+                return $lockedTarget->refresh();
+            },
+            successEvent: fn (User $updated): AuditEventData => new AuditEventData(
+                action: $action,
+                actorType: AuditActorType::User,
+                actorId: $actorId,
+                subjectType: User::class,
+                subjectId: (int) $updated->getKey(),
+                ipAddress: $ipAddress,
+                properties: [
+                    'source' => 'web',
+                    'operation' => $operation,
+                ],
+            ),
+        ));
+    }
+
+    /**
+     * @param  Closure(): User  $callback
+     */
+    private function runWithRetries(Closure $callback): User
+    {
+        for ($attempt = 1; $attempt <= self::TRANSACTION_ATTEMPTS; $attempt++) {
+            try {
+                return $callback();
+            } catch (Throwable $exception) {
+                if ($attempt >= self::TRANSACTION_ATTEMPTS || ! $this->concurrency->causedByConcurrencyError($exception)) {
+                    throw $exception;
+                }
             }
+        }
 
-            $this->guardTargetRoleState($lockedTarget, $targetMustAlreadyHaveRole);
-
-            $requestedRole = null;
-
-            if ($role instanceof SystemRole) {
-                $requestedRole = $role === SystemRole::TechnicalAdmin
-                    ? $technicalAdminRole
-                    : $this->roles->lock($role);
-            }
-
-            $desiredRoleId = $requestedRole instanceof Role
-                ? (int) $requestedRole->getKey()
-                : null;
-
-            $this->guardLastTechnicalAdmin($lockedTarget, $technicalAdminRole, $desiredRoleId);
-
-            $lockedTarget->role_id = $desiredRoleId;
-            $lockedTarget->save();
-
-            return $lockedTarget->refresh();
-        }, attempts: self::TRANSACTION_ATTEMPTS);
+        throw new LogicException('Le nombre maximal de tentatives de transaction est incohérent.');
     }
 
     /**

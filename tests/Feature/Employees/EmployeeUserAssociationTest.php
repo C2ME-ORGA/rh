@@ -268,7 +268,7 @@ class EmployeeUserAssociationTest extends EmployeeTestCase
         app(EmployeeAccountManager::class)->attach($employee, $target, $manager);
 
         $this->assertNotNull($transactionLevel);
-        $this->assertGreaterThan(1, $transactionLevel);
+        $this->assertSame(1, $transactionLevel);
         $this->assertSame($target->getKey(), $employee->fresh()?->user_id);
     }
 }
