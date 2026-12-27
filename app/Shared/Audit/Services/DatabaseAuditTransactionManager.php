@@ -404,7 +404,7 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
 
     private function correlationId(?AuditEventData $event = null): ?string
     {
-        return $event?->correlationId ?? $this->auditContext->current();
+        return $event->correlationId ?? $this->auditContext->current();
     }
 
     private function reportIncident(
