@@ -15,11 +15,21 @@ final class EmployeeDocumentsPlaceholder extends DashboardPlaceholderWidget
 
     protected static function description(): string
     {
-        return 'Cet emplacement regroupera les documents auxquels vous avez accès.';
+        return 'Cette zone regroupera les documents auxquels vous avez accès.';
     }
 
     protected static function icon(): Heroicon
     {
         return Heroicon::OutlinedFolderOpen;
+    }
+
+    /**
+     * @return list<string>
+     */
+    protected static function unavailableFeatures(): array
+    {
+        return [
+            'Documents',
+        ];
     }
 }

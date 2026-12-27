@@ -105,7 +105,7 @@ Les contrôles d’autorisation sont exécutés côté serveur par les policies,
 
 ## 4. Audit et historique
 
-Le service partagé `App\Shared\Audit` n’existe pas dans le socle actuel. Aucun système d’audit parallèle (table, log applicatif ou service local) n’a été créé.
+Le domaine Audit partagé `App\Shared\Audit` est implémenté (voir [`docs/audit.md`](audit.md)). Le domaine Employees ne maintient aucun système d’audit parallèle (table, log applicatif ou service local).
 
 Les actions sensibles émettent des événements métier immuables (`final readonly`) implémentant `ShouldDispatchAfterCommit`, avec l’identifiant du salarié, l’identifiant de l’auteur et un horodatage `CarbonImmutable` :
 
@@ -114,7 +114,7 @@ Les actions sensibles émettent des événements métier immuables (`final reado
 - `EmployeeDeactivated` ;
 - `EmployeeBankDetailsUpdated` (aucune valeur IBAN/BIC).
 
-**Blocage Audit** : la persistance des traces avec auteur, horodatage, action et ressource n’est pas réalisée tant que le service partagé `Audit` n’est pas livré. L’intégration attendue est de consommer ces événements (ou de brancher les actions sur le contrat public du service partagé `Audit` lorsqu’il existera) pour enregistrer les opérations sans exposer les données bancaires ni les données personnelles inutiles. Le critère d’acceptation « opérations sensibles historisées » n’est donc pas entièrement validé à ce stade.
+**Intégration Audit** : les opérations d’association et de dissociation de compte et de consultation ou modification des coordonnées bancaires sont journalisées via les contrats publics du domaine Audit (`AuditLogger`, `AuditTransactionManager`), sans exposer les valeurs IBAN/BIC. Les événements `EmployeeCreated`, `EmployeeUpdated`, `EmployeeDeactivated` et `EmployeeBankDetailsUpdated` restent émis après commit ; leur consommation par un listener Audit dédié n’est pas encore mise en place. Aucun système d’audit parallèle n’est créé.
 
 ## 5. Interface Filament
 
@@ -158,7 +158,7 @@ vendor\bin\pint --test
 ## 7. Points ouverts et limites
 
 - Aucune capacité `employees.self.update`, aucune modification personnelle et aucune permission bancaire personnelle ne sont définies au LOT 5 ; toute évolution nécessitera une décision de ticket explicite et un périmètre de champs validé.
-- Persistance d’audit via le service partagé `Audit` à brancher quand il sera disponible ; les événements d’audit sont prêts et testés.
+- La consommation des événements `EmployeeCreated`, `EmployeeUpdated`, `EmployeeDeactivated` et `EmployeeBankDetailsUpdated` par un listener Audit dédié reste à mettre en place ; les événements sont prêts et testés, et les opérations bancaires et de compte disposent déjà de leur journalisation via les contrats publics Audit.
 - Affichage éventuel des informations professionnelles via un contrat public `Contracts/*Query` à créer dans RC-17 / RC-37 ; aucune donnée contractuelle n’est dupliquée dans `employees`.
 - L’association `User` / `Employee` est gérée par le service `EmployeeAccountManager`, sans interface d’administration dans Filament au LOT 5 ; la gestion administrative des habilitations relève du LOT 6.
 - La migration `employees.user_id` a été vérifiée sur SQLite `:memory:` (up/down et conservation des lignes). Sa validation d’exécution sur MariaDB/MySQL réel reste à effectuer ; le type `foreignId`, l’index unique nullable et `nullOnDelete()` sont compatibles avec la cible MariaDB.

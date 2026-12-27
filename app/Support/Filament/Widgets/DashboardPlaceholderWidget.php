@@ -20,6 +20,14 @@ abstract class DashboardPlaceholderWidget extends Widget
     abstract protected static function icon(): Heroicon;
 
     /**
+     * @return list<string>
+     */
+    protected static function unavailableFeatures(): array
+    {
+        return [];
+    }
+
+    /**
      * @return array<string, mixed>
      */
     protected function getViewData(): array
@@ -28,6 +36,7 @@ abstract class DashboardPlaceholderWidget extends Widget
             'heading' => static::heading(),
             'description' => static::description(),
             'icon' => static::icon(),
+            'features' => static::unavailableFeatures(),
         ];
     }
 }

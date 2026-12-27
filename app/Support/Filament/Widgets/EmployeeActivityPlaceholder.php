@@ -15,11 +15,21 @@ final class EmployeeActivityPlaceholder extends DashboardPlaceholderWidget
 
     protected static function description(): string
     {
-        return 'Cette zone affichera les dernières informations liées à votre espace personnel.';
+        return 'Cette zone présentera les dernières informations liées à votre espace personnel.';
     }
 
     protected static function icon(): Heroicon
     {
         return Heroicon::OutlinedClock;
+    }
+
+    /**
+     * @return list<string>
+     */
+    protected static function unavailableFeatures(): array
+    {
+        return [
+            'Activité personnelle salarié',
+        ];
     }
 }

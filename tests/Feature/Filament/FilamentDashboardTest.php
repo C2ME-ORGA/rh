@@ -5,10 +5,15 @@ namespace Tests\Feature\Filament;
 use App\Domains\Employees\Actions\CreateEmployee;
 use App\Domains\Employees\Filament\Portal\Pages\EmployeeProfile;
 use App\Domains\Employees\Filament\Resources\Employees\EmployeeResource;
+use App\Domains\Employees\Filament\Widgets\EmployeeEstablishmentDistributionWidget;
+use App\Domains\Employees\Filament\Widgets\EmployeeHeadcountWidget;
+use App\Domains\Employees\Filament\Widgets\EmployeeSelfSummaryWidget;
 use App\Domains\Employees\Models\Employee;
 use App\Domains\Employees\Services\EmployeeAccountManager;
 use App\Models\User;
 use App\Shared\Audit\Filament\Resources\AuditActivities\AuditActivityResource;
+use App\Shared\Audit\Filament\Widgets\AuditAvailabilityWidget;
+use App\Shared\Audit\Filament\Widgets\AuditRecentActivityWidget;
 use App\Shared\Authorization\Enums\SystemRole;
 use App\Shared\Authorization\Filament\Resources\Permissions\PermissionResource;
 use App\Shared\Authorization\Filament\Resources\Roles\RoleResource;
@@ -19,11 +24,8 @@ use App\Support\Filament\Pages\EmployeeDashboard;
 use App\Support\Filament\PanelAccess;
 use App\Support\Filament\PanelDefaults;
 use App\Support\Filament\Widgets\AdminActionsPlaceholder;
-use App\Support\Filament\Widgets\AdminActivityPlaceholder;
-use App\Support\Filament\Widgets\AdminSummaryPlaceholder;
 use App\Support\Filament\Widgets\EmployeeActivityPlaceholder;
 use App\Support\Filament\Widgets\EmployeeDocumentsPlaceholder;
-use App\Support\Filament\Widgets\EmployeePersonalPlaceholder;
 use App\Support\Filament\Widgets\EmployeeRequestsPlaceholder;
 use Database\Seeders\Authorization\AuthorizationSeeder;
 use Filament\Facades\Filament;
@@ -118,15 +120,17 @@ class FilamentDashboardTest extends TestCase
         foreach ([
             AccountWidget::class,
             FilamentInfoWidget::class,
-            AdminSummaryPlaceholder::class,
+            EmployeeHeadcountWidget::class,
+            EmployeeEstablishmentDistributionWidget::class,
             AdminActionsPlaceholder::class,
-            AdminActivityPlaceholder::class,
+            AuditRecentActivityWidget::class,
+            AuditAvailabilityWidget::class,
         ] as $expectedAdminWidget) {
             $this->assertContains($expectedAdminWidget, $adminWidgets);
         }
 
         foreach ([
-            EmployeePersonalPlaceholder::class,
+            EmployeeSelfSummaryWidget::class,
             EmployeeRequestsPlaceholder::class,
             EmployeeDocumentsPlaceholder::class,
             EmployeeActivityPlaceholder::class,
@@ -136,7 +140,7 @@ class FilamentDashboardTest extends TestCase
 
         foreach ([
             AccountWidget::class,
-            EmployeePersonalPlaceholder::class,
+            EmployeeSelfSummaryWidget::class,
             EmployeeRequestsPlaceholder::class,
             EmployeeDocumentsPlaceholder::class,
             EmployeeActivityPlaceholder::class,
@@ -146,9 +150,11 @@ class FilamentDashboardTest extends TestCase
 
         foreach ([
             FilamentInfoWidget::class,
-            AdminSummaryPlaceholder::class,
+            EmployeeHeadcountWidget::class,
+            EmployeeEstablishmentDistributionWidget::class,
             AdminActionsPlaceholder::class,
-            AdminActivityPlaceholder::class,
+            AuditRecentActivityWidget::class,
+            AuditAvailabilityWidget::class,
         ] as $adminOnlyWidget) {
             $this->assertNotContains($adminOnlyWidget, $employeeWidgets);
         }
@@ -190,7 +196,7 @@ class FilamentDashboardTest extends TestCase
         $this->assertSame($employee->getWidgets(), $page->getWidgets());
     }
 
-    public function test_admin_dashboard_displays_its_identity_and_neutral_placeholders(): void
+    public function test_admin_dashboard_displays_its_identity_and_explicit_unavailable_features(): void
     {
         $response = $this->actingAs($this->userWithRole(SystemRole::Management))
             ->get('/admin')
@@ -198,11 +204,15 @@ class FilamentDashboardTest extends TestCase
             ->assertSee('Tableau de bord')
             ->assertSee('Vue d’ensemble de l’espace Administration')
             ->assertSee('Bienvenue dans votre espace de gestion')
-            ->assertSee('Synthèse générale')
             ->assertSee('À traiter')
-            ->assertSee('Activité récente')
-            ->assertSee('Emplacement réservé')
-            ->assertSee('À venir')
+            ->assertSee('Fonctionnalité non disponible')
+            ->assertSee('Contrats')
+            ->assertSee('Congés et absences')
+            ->assertSee('Planning')
+            ->assertSee('Pointages')
+            ->assertSee('Déplacements')
+            ->assertSee('Documents')
+            ->assertSee('Préparation de paie')
             ->assertSee('fi-dashboard-hero-admin', false)
             ->assertSee('fi-dashboard-placeholder', false)
             ->assertSee('bg-c2me-primary/10', false)
@@ -222,10 +232,10 @@ class FilamentDashboardTest extends TestCase
         $this->assertIsString($html);
         $this->assertSame(1, preg_match_all('/fi-account-widget(?![\w-])/', $html));
         $this->assertSame(1, preg_match_all('/fi-filament-info-widget(?![\w-])/', $html));
-        $this->assertSame(3, preg_match_all('/fi-dashboard-placeholder(?![\w-])/', $html));
+        $this->assertSame(1, preg_match_all('/fi-dashboard-placeholder(?![\w-])/', $html));
     }
 
-    public function test_employee_dashboard_displays_its_identity_and_neutral_placeholders(): void
+    public function test_employee_dashboard_displays_its_identity_and_explicit_unavailable_features(): void
     {
         $response = $this->actingAs($this->userWithRole(SystemRole::Employee))
             ->get('/employee')
@@ -233,13 +243,18 @@ class FilamentDashboardTest extends TestCase
             ->assertSee('Mon espace salarié')
             ->assertSee('Bienvenue dans votre espace personnel.')
             ->assertSee('Votre espace personnel, en un coup d’œil')
-            ->assertSee('Mes informations')
             ->assertSee('Mes démarches')
             ->assertSee('Mes documents')
             ->assertSee('Mon activité')
             ->assertSee('Mon dossier')
-            ->assertSee('Emplacement réservé')
-            ->assertSee('À venir')
+            ->assertSee('Fonctionnalité non disponible')
+            ->assertSee('Contrats')
+            ->assertSee('Congés et absences')
+            ->assertSee('Planning')
+            ->assertSee('Pointages')
+            ->assertSee('Déplacements')
+            ->assertSee('Documents')
+            ->assertSee('Activité personnelle salarié')
             ->assertSee('fi-dashboard-hero-employee', false)
             ->assertSee('fi-dashboard-placeholder', false)
             ->assertSee('bg-c2me-secondary/10', false)
@@ -247,7 +262,7 @@ class FilamentDashboardTest extends TestCase
             ->assertDontSee('Vue d’ensemble de l’espace Administration')
             ->assertDontSee('Synthèse générale')
             ->assertDontSee('À traiter')
-            ->assertDontSee('Activité récente')
+            ->assertDontSee('Préparation de paie')
             ->assertDontSee('0 €')
             ->assertDontSee('0 %')
             ->assertDontSee('Solde de congés')
@@ -258,7 +273,7 @@ class FilamentDashboardTest extends TestCase
         $this->assertIsString($html);
         $this->assertSame(1, preg_match_all('/fi-account-widget(?![\w-])/', $html));
         $this->assertSame(0, preg_match_all('/fi-filament-info-widget(?![\w-])/', $html));
-        $this->assertSame(4, preg_match_all('/fi-dashboard-placeholder(?![\w-])/', $html));
+        $this->assertSame(3, preg_match_all('/fi-dashboard-placeholder(?![\w-])/', $html));
     }
 
     public function test_dashboards_keep_c2me_theme_and_responsive_columns(): void
@@ -300,7 +315,7 @@ class FilamentDashboardTest extends TestCase
             ->assertSee('fi-theme-switcher', false);
     }
 
-    public function test_employee_placeholders_do_not_query_employees_or_render_personal_data(): void
+    public function test_employee_unavailable_placeholders_do_not_query_employees_or_render_personal_data(): void
     {
         $manager = $this->userWithRole(SystemRole::Management, 'manager@example.test');
         $employeeUser = $this->userWithRole(SystemRole::Employee, 'employee@example.test');
@@ -323,7 +338,6 @@ class FilamentDashboardTest extends TestCase
         $this->actingAs($employeeUser);
 
         foreach ([
-            EmployeePersonalPlaceholder::class,
             EmployeeRequestsPlaceholder::class,
             EmployeeDocumentsPlaceholder::class,
             EmployeeActivityPlaceholder::class,
@@ -333,8 +347,9 @@ class FilamentDashboardTest extends TestCase
 
             Livewire::test($placeholderClass)
                 ->assertOk()
-                ->assertSee('Emplacement réservé')
-                ->assertSee('À venir');
+                ->assertSee('Fonctionnalité non disponible')
+                ->assertDontSee('Emplacement réservé')
+                ->assertDontSee('À venir');
 
             $queries = DB::getQueryLog();
             DB::disableQueryLog();

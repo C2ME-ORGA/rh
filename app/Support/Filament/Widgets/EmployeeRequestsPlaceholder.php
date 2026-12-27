@@ -15,11 +15,25 @@ final class EmployeeRequestsPlaceholder extends DashboardPlaceholderWidget
 
     protected static function description(): string
     {
-        return 'Cet espace présentera vos démarches et demandes en cours.';
+        return 'Cette zone présentera vos démarches et demandes en cours.';
     }
 
     protected static function icon(): Heroicon
     {
         return Heroicon::OutlinedClipboardDocumentList;
+    }
+
+    /**
+     * @return list<string>
+     */
+    protected static function unavailableFeatures(): array
+    {
+        return [
+            'Contrats',
+            'Congés et absences',
+            'Planning',
+            'Pointages',
+            'Déplacements',
+        ];
     }
 }
