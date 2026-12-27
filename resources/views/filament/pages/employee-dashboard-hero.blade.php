@@ -18,8 +18,8 @@
             </h2>
 
             <p class="max-w-3xl text-sm leading-6 text-c2me-text-muted">
-                Vos futures informations, démarches et documents seront progressivement accessibles depuis
-                les zones dédiées ci-dessous.
+                Retrouvez ici le résumé de votre dossier personnel. Les fonctionnalités non encore
+                disponibles sont signalées explicitement.
             </p>
         </div>
     </div>

@@ -3,6 +3,7 @@
 namespace App\Domains\Employees\Filament\Portal\Pages;
 
 use App\Domains\Employees\Models\Employee;
+use App\Domains\Employees\Services\EmployeeSelfProfileReader;
 use App\Models\User;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Pages\Page;
@@ -132,9 +133,6 @@ class EmployeeProfile extends Page
             return null;
         }
 
-        return Employee::query()
-            ->visibleTo($user)
-            ->where('employees.user_id', $user->getKey())
-            ->first();
+        return app(EmployeeSelfProfileReader::class)->findForUser($user);
     }
 }

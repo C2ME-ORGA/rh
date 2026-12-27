@@ -3,12 +3,12 @@
 namespace App\Providers\Filament;
 
 use App\Domains\Employees\Filament\Portal\Pages\EmployeeProfile;
+use App\Domains\Employees\Filament\Widgets\EmployeeSelfSummaryWidget;
 use App\Support\Filament\Pages\EmployeeDashboard;
 use App\Support\Filament\PanelAccess;
 use App\Support\Filament\PanelDefaults;
 use App\Support\Filament\Widgets\EmployeeActivityPlaceholder;
 use App\Support\Filament\Widgets\EmployeeDocumentsPlaceholder;
-use App\Support\Filament\Widgets\EmployeePersonalPlaceholder;
 use App\Support\Filament\Widgets\EmployeeRequestsPlaceholder;
 use Filament\Panel;
 use Filament\PanelProvider;
@@ -30,7 +30,7 @@ class EmployeePanelProvider extends PanelProvider
             ])
             ->widgets([
                 AccountWidget::class,
-                EmployeePersonalPlaceholder::class,
+                EmployeeSelfSummaryWidget::class,
                 EmployeeRequestsPlaceholder::class,
                 EmployeeDocumentsPlaceholder::class,
                 EmployeeActivityPlaceholder::class,

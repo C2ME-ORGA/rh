@@ -2,7 +2,7 @@
 
 Documentation des panels Filament séparés et des Resources Authorization du LOT 6.2 de RC-243 : configuration, contrôle d’accès par profil, permissions, séparation des ressources et tests.
 
-> **Périmètre actuel** : les LOT 1 à 6.2 de RC-243 sont implémentés. Les panels Administration et Salarié sont créés et protégés par profil, et le panel Salarié propose une page personnelle en lecture seule `/employee/mon-dossier`. Le LOT 6.2 ajoute dans le panel Administration trois Resources d’habilitation : `RoleResource` et `PermissionResource` en consultation, `UserRoleAssignmentResource` pour consulter les attributions et attribuer, changer ou retirer les profils système. Le LOT 1 — Socle graphique Filament C2ME ajoute le thème CSS partagé, la palette C2ME, les logos horizontaux et les modes clair/sombre/système communs aux deux panels (voir section 4). Le LOT 2 ajoute les dashboards dédiés `AdminDashboard` et `EmployeeDashboard`, avec leurs zones de widgets placeholder sans donnée métier (voir section 4).
+> **Périmètre actuel** : les LOT 1 à 6.2 de RC-243 et le LOT 3 — Dashboards sont implémentés. Les panels Administration et Salarié sont créés et protégés par profil, et le panel Salarié propose une page personnelle en lecture seule `/employee/mon-dossier`. Le LOT 6.2 ajoute dans le panel Administration trois Resources d’habilitation : `RoleResource` et `PermissionResource` en consultation, `UserRoleAssignmentResource` pour consulter les attributions et attribuer, changer ou retirer les profils système. Le LOT 1 — Socle graphique Filament C2ME ajoute le thème CSS partagé, la palette C2ME, les logos horizontaux et les modes clair/sombre/système communs aux deux panels (voir section 4). Le LOT 2 ajoute les dashboards dédiés `AdminDashboard` et `EmployeeDashboard`. Le LOT 3 ajoute les widgets métier effectifs et répartition par établissement pour la Direction, l’activité récente et la disponibilité Audit pour l’Administrateur technique, ainsi que le résumé du dossier personnel salarié. Les fonctionnalités métier non disponibles restent explicitement signalées « Fonctionnalité non disponible ».
 
 ## 1. Vue d’ensemble des panels
 
@@ -137,26 +137,50 @@ Les deux panneaux démarrent en mode système (`ThemeMode::System`) et proposent
 
 Chaque provider conserve sa configuration propre :
 
-- **Administration** : panel par défaut, page `AdminDashboard`, widgets `AccountWidget`, `FilamentInfoWidget` et les trois placeholders `AdminSummaryPlaceholder`, `AdminActionsPlaceholder` et `AdminActivityPlaceholder`, puis découverte des composants Filament des domaines via `DomainComponentDiscovery`.
-- **Salarié** : panel non par défaut, libellé `RH C2ME — Espace salarié`, page `EmployeeDashboard`, page personnelle `EmployeeProfile`, widget `AccountWidget` et les quatre placeholders `EmployeePersonalPlaceholder`, `EmployeeRequestsPlaceholder`, `EmployeeDocumentsPlaceholder` et `EmployeeActivityPlaceholder`. Aucune découverte de domaine n’est appliquée à ce panel.
+- **Administration** : panel par défaut, page `AdminDashboard`, widgets `AccountWidget`, `FilamentInfoWidget`, `AdminActionsPlaceholder`, `AuditRecentActivityWidget`, `AuditAvailabilityWidget`, puis découverte des composants Filament des domaines via `DomainComponentDiscovery` (dont les widgets Employees `EmployeeHeadcountWidget` et `EmployeeEstablishmentDistributionWidget`).
+- **Salarié** : panel non par défaut, libellé `RH C2ME — Espace salarié`, page `EmployeeDashboard`, page personnelle `EmployeeProfile`, widgets `AccountWidget`, `EmployeeSelfSummaryWidget`, `EmployeeRequestsPlaceholder`, `EmployeeDocumentsPlaceholder` et `EmployeeActivityPlaceholder`. Aucune découverte de domaine n’est appliquée à ce panel. `EmployeeSelfSummaryWidget` est placé dans `app/Domains/Employees/Filament/Widgets/` avec `$isDiscovered = false` afin d’être enregistré explicitement dans le panel Salarié et ignoré par la découverte Administration.
 
-### Dashboards personnalisés (LOT 2)
+### Dashboards personnalisés (LOT 2 et LOT 3)
 
 Les deux pages d’accueil remplacent `Filament\Pages\Dashboard` sans modifier sa classe vendor :
 
-- `App\Support\Filament\Pages\AdminDashboard` (`/admin`) : titre « Tableau de bord », sous-titre « Vue d’ensemble de l’espace Administration », rangée dédiée pour `AccountWidget` et `FilamentInfoWidget`, puis grille responsive à 1 colonne sur mobile, 2 sur tablette et 3 sur bureau pour les zones `Synthèse générale`, `À traiter` et `Activité récente`.
-- `App\Support\Filament\Pages\EmployeeDashboard` (`/employee`) : titre « Mon espace salarié », sous-titre « Bienvenue dans votre espace personnel. », rangée dédiée pour `AccountWidget`, puis grille responsive à 1 colonne sur mobile et 2 sur tablette/bureau pour les zones `Mes informations`, `Mes démarches`, `Mes documents` et `Mon activité`.
+- `App\Support\Filament\Pages\AdminDashboard` (`/admin`) : titre « Tableau de bord », sous-titre « Vue d’ensemble de l’espace Administration », rangée dédiée pour `AccountWidget` et `FilamentInfoWidget`, puis grille responsive à 1 colonne sur mobile, 2 sur tablette et 3 sur bureau.
+- `App\Support\Filament\Pages\EmployeeDashboard` (`/employee`) : titre « Mon espace salarié », sous-titre « Bienvenue dans votre espace personnel. », rangée dédiée pour `AccountWidget`, puis grille responsive à 1 colonne sur mobile et 2 sur tablette/bureau.
 
-Les vues d’accueil dédiées sont `resources/views/filament/pages/admin-dashboard-hero.blade.php` et `resources/views/filament/pages/employee-dashboard-hero.blade.php`. Les widgets placeholder héritent de `App\Support\Filament\Widgets\DashboardPlaceholderWidget` et partagent la vue `resources/views/filament/widgets/dashboard-placeholder.blade.php`. Chaque placeholder affiche un titre, une description courte, l’indication discrète « À venir » et aucune donnée métier, aucun compteur, aucun graphique et aucune information personnelle. Le placeholder `EmployeePersonalPlaceholder` n’interroge pas le modèle `Employee`.
+Les vues d’accueil dédiées sont `resources/views/filament/pages/admin-dashboard-hero.blade.php` et `resources/views/filament/pages/employee-dashboard-hero.blade.php`.
 
-Les dashboards ne surchargent pas `getWidgets()` : ils conservent la liste des widgets du panel via la méthode héritée, puis répartissent uniquement l’affichage entre la rangée des widgets natifs et la grille des placeholders. Les widgets métier découverts dans `app/Domains/<Domaine>/Filament/Widgets/` restent donc automatiquement rattachés au panel Administration.
+Les dashboards ne surchargent pas `getWidgets()` : ils conservent la liste des widgets du panel via la méthode héritée, puis répartissent uniquement l’affichage entre la rangée des widgets natifs et la grille principale. Les widgets métier découverts dans `app/Domains/<Domaine>/Filament/Widgets/` restent donc automatiquement rattachés au panel Administration.
+
+#### Contenu fonctionnel Administration (LOT 3)
+
+- **Direction (`management`)** : les widgets `EmployeeHeadcountWidget` et `EmployeeEstablishmentDistributionWidget` sont visibles uniquement avec la permission `employees.view`. Le premier affiche l’effectif total, les actifs et les inactifs. Le second regroupe les salariés par valeur réellement persistée de `establishment_name` ; les valeurs nulles ou blanches sont regroupées dans un seul groupe explicite « Non renseigné », sans catégorie artificielle. Les établissements renseignés sont triés alphabétiquement et le groupe non renseigné est placé en dernier.
+- **Administrateur technique (`technical_admin`)** : `AuditRecentActivityWidget` affiche les cinq derniers événements produits par `AuditEventReader`. Seuls la date, l’action, le type d’acteur et le résultat sont exposés ; aucun identifiant d’acteur ou de ressource, UUID, corrélation, adresse IP, métadonnée ou coordonnée bancaire n’est affiché. Un lien mène au journal d’audit existant sans créer de second écran. `AuditAvailabilityWidget` résume les contrôles de `AuditDiagnosticsService` (état général et libellé/statut de chaque contrôle), sans détail de configuration ni secret.
+- **Séparation des profils** : les widgets Employees exigent `employees.view` via `EmployeePolicy::viewAny` et `Employee::query()->visibleTo()`. Le profil `technical_admin` ne reçoit aucune permission Employees et les widgets effectifs sont masqués sans requête sur `employees`. Les widgets Audit sont réservés par la policy Audit `AuditActivityPolicy::viewAny` (`technical_admin` uniquement) ; `management` ne voit aucune donnée Audit et aucune requête sur le journal Audit n’est exécutée pour ses widgets.
+- **Zone indisponible** : `AdminActionsPlaceholder` affiche explicitement « Fonctionnalité non disponible » pour contrats, congés et absences, planning, pointages, déplacements, documents et préparation de paie.
+
+#### Contenu fonctionnel Salarié (LOT 3)
+
+- `EmployeeSelfSummaryWidget` affiche le matricule, le statut, l’établissement (ou « Non renseigné ») et la date d’entrée du salarié associé au compte authentifié, ainsi qu’un accès direct à `/employee/mon-dossier`.
+- La lecture passe par `EmployeeSelfProfileReader`, qui exige `employees.self.view` via `EmployeePolicy::viewOwnProfile` puis filtre par `Employee::query()->visibleTo($user)` et `employees.user_id = utilisateur authentifié`. Aucun identifiant fourni par le navigateur n’est accepté.
+- Les colonnes sélectionnées sont limitées à l’identifiant technique, au matricule, au statut, à l’établissement et à la date d’entrée. `EmployeeBankDetails` n’est jamais chargé et aucune donnée bancaire ni aucun autre salarié n’est exposé.
+- Les placeholders `EmployeeRequestsPlaceholder`, `EmployeeDocumentsPlaceholder` et `EmployeeActivityPlaceholder` affichent explicitement « Fonctionnalité non disponible » pour contrats, congés et absences, planning, pointages, déplacements, documents et activité personnelle salarié, sans compteur à zéro.
+
+#### Socle de lecture et DTO (LOT 3)
+
+- `App\Domains\Employees\Services\EmployeeWorkforceReader` : `summary(User)` et `distributionByEstablishment(User)`, toutes deux autorisées par `employees.view` avant toute requête. Le résumé utilise une agrégation SQL unique ; la répartition utilise un groupement SQL unique, sans N+1.
+- `App\Domains\Employees\Services\EmployeeSelfProfileReader` : `findForUser(User)` est partagé avec `EmployeeProfile`, et `summaryForUser(User)` produit uniquement le résumé nécessaire au widget.
+- DTO `final readonly` : `EmployeeWorkforceSummaryData`, `EmployeeEstablishmentCountData` et `EmployeeSelfSummaryData`, sans dépendance Eloquent ni modèle dans leur signature.
+- Les widgets Audit sont dans `App\Shared\Audit\Filament\Widgets` et consomment les services de lecture Audit existants (`AuditEventReader`, `AuditDiagnosticsService`) sans accès direct à Spatie Activitylog, à `activity_log` ni aux modèles/builder internes. Aucun comportement existant du domaine Audit n’est modifié.
+- Les widgets métier utilisent le chargement lazy natif Filament, sans polling, et gèrent des états distincts : chargement (placeholder Filament), absence de données, erreur technique rattrapée et signalée sans être transformée en état vide, accès refusé (widget masqué par `canView()` et refus 403 en appel Livewire direct), fonctionnalité non disponible (placeholder) et données partielles (champ « Non renseigné »).
+- Les vues spécifiques sont `resources/views/filament/widgets/employee-workforce-summary.blade.php`, `employee-establishment-distribution.blade.php`, `employee-self-summary.blade.php`, `audit-recent-activity.blade.php` et `audit-availability.blade.php`.
+- Les widgets placeholder restants héritent de `App\Support\Filament\Widgets\DashboardPlaceholderWidget` et partagent `resources/views/filament/widgets/dashboard-placeholder.blade.php`. Le badge « Fonctionnalité non disponible » et la liste des fonctionnalités concernées remplacent l’ancienne mention « À venir ». Les placeholders remplacés (`AdminSummaryPlaceholder`, `AdminActivityPlaceholder`, `EmployeePersonalPlaceholder`) ont été supprimés.
 
 Pour ajouter ultérieurement un widget métier :
 
-- **Administration** : placer le widget dans `app/Domains/<Domaine>/Filament/Widgets/`, il sera découvert via `DomainComponentDiscovery` et rendu dans la grille principale `AdminDashboard`. Un widget propre au panel peut sinon être ajouté explicitement dans `AdminPanelProvider::panel()`.
-- **Salarié** : enregistrer explicitement le widget dans `EmployeePanelProvider::panel()` ; aucune découverte automatique n’est appliquée à ce panel. Ne pas placer de widget salarié dans `app/Domains/*/Filament/Widgets/` car il serait découvert par l’Administration.
+- **Administration** : placer le widget dans `app/Domains/<Domaine>/Filament/Widgets/`, il sera découvert via `DomainComponentDiscovery` et rendu dans la grille principale `AdminDashboard`. Un widget propre au panel ou Audit peut sinon être ajouté explicitement dans `AdminPanelProvider::panel()`.
+- **Salarié** : enregistrer explicitement le widget dans `EmployeePanelProvider::panel()` ; aucune découverte automatique n’est appliquée à ce panel. Pour un widget salarié placé dans un répertoire découvert par l’Administration, utiliser `$isDiscovered = false` ou le ranger dans un espace non découvert (`Filament/Portal/`) afin d’éviter son enregistrement dans le panel Administration.
 - Ne pas dupliquer un widget déjà enregistré au panel dans la liste explicite des widgets natifs du dashboard. Les widgets `AccountWidget` et `FilamentInfoWidget` restent réservés respectivement aux emplacements prévus par chaque dashboard.
-- Concevoir les widgets métier avec leurs propres permissions, requêtes et contrats publics ; les dashboards ne doivent contenir aucune logique métier.
+- Concevoir les widgets métier avec leurs propres permissions, requêtes et contrats publics ; les dashboards ne doivent contenir aucune logique métier. Les widgets Audit qui nécessitent les services de lecture Audit restent dans `app/Shared/Audit/Filament/Widgets` pour respecter l’isolation Audit (`AuditIsolationTest`).
 
 ## 5. Répartition des ressources et de la navigation
 
@@ -172,8 +196,11 @@ Pour ajouter ultérieurement un widget métier :
 | `EmployeeDashboard` — Mon espace salarié (`/employee`) | Non | Oui |
 | `AccountWidget` | Oui | Oui |
 | `FilamentInfoWidget` | Oui | Non |
-| Placeholders `AdminSummaryPlaceholder`, `AdminActionsPlaceholder`, `AdminActivityPlaceholder` | Oui | Non |
-| Placeholders `EmployeePersonalPlaceholder`, `EmployeeRequestsPlaceholder`, `EmployeeDocumentsPlaceholder`, `EmployeeActivityPlaceholder` | Non | Oui |
+| `EmployeeHeadcountWidget`, `EmployeeEstablishmentDistributionWidget` (`management` + `employees.view` uniquement) | Oui, découverts | Non |
+| `EmployeeSelfSummaryWidget` (`employees.self.view` uniquement) | Non (`$isDiscovered = false`) | Oui, enregistré explicitement |
+| `AuditRecentActivityWidget`, `AuditAvailabilityWidget` (`technical_admin` uniquement) | Oui | Non |
+| `AdminActionsPlaceholder` — « Fonctionnalité non disponible » | Oui | Non |
+| Placeholders `EmployeeRequestsPlaceholder`, `EmployeeDocumentsPlaceholder`, `EmployeeActivityPlaceholder` — « Fonctionnalité non disponible » | Non | Oui |
 | Pages techniques / ressources d’administration | Oui | Non |
 
 Le panel Salarié expose une page minimale en lecture seule `App\Domains\Employees\Filament\Portal\Pages\EmployeeProfile`, enregistrée explicitement dans `EmployeePanelProvider`. Elle n’est pas placée dans `Filament/Pages` afin de ne pas être découverte dans le panel Administration. Elle vérifie `employees.self.view` via `EmployeePolicy::viewOwnProfile`, récupère exclusivement l’`Employee` dont `user_id` correspond à l’utilisateur authentifié, n’accepte aucun identifiant depuis l’URL ou le navigateur et n’affiche aucune donnée bancaire. Sans dossier associé, elle affiche un état explicite sans données. Le masquage ou l’absence d’un élément de navigation ne constitue jamais un contrôle d’accès ; les Policies et contrôles serveur restent appliqués.
@@ -220,15 +247,21 @@ L’action `remove` affiche une confirmation renforcée avec le nom de la cible,
 
 ## 6. Sécurité et tests
 
-Tests dédiés : `FilamentDashboardTest`, `FilamentThemeTest`, `FilamentPanelAccessTest`, `DomainComponentDiscoveryTest`, `EmployeeProfilePageTest`, `AuthorizationResourcesTest`, `UserRoleAssignmentResourceTest` et `UserRoleAssignmentActionsTest`.
+Tests dédiés : `FilamentDashboardTest`, `DashboardWidgetsTest`, `FilamentThemeTest`, `FilamentPanelAccessTest`, `DomainComponentDiscoveryTest`, `EmployeeProfilePageTest`, `AuthorizationResourcesTest`, `UserRoleAssignmentResourceTest` et `UserRoleAssignmentActionsTest`.
 
 Ils vérifient avec les profils, permissions et rôles réellement persistés (sans `Gate::define()`) :
 
 - accès autorisé et refus 403 pour chaque combinaison profil × panel ;
 - enregistrement des dashboards et widgets dans le panel attendu, sans duplication ni fuite entre Administration et Salarié ;
 - conservation de `AccountWidget`, `FilamentInfoWidget` en Administration uniquement, des pages `EmployeeDashboard` et `EmployeeProfile` côté Salarié, et de la découverte automatique Administration ;
-- rendu des titres, sous-titres, zones placeholder et indication « À venir », thème C2ME et grilles responsives ;
+- rendu des titres, sous-titres, zones « Fonctionnalité non disponible », thème C2ME et grilles responsives ;
 - absence de données personnelles et de requête sur `employees` depuis les placeholders Salarié ;
+- agrégats effectifs et répartition par établissement exacts, gestion des valeurs nulles ou blanches comme « Non renseigné » ;
+- visibilité des widgets effectifs selon `employees.view`, absence de widget et de requête Employees pour `technical_admin` ou `management` sans permission ;
+- réservation des widgets Audit au `technical_admin`, absence de requête Audit pour `management`, contenu Audit limité aux champs sûrs sans identifiant, UUID, IP, métadonnée ni donnée bancaire ;
+- résumé salarié limité au seul `user_id` authentifié, insensible aux paramètres navigateur, sans requête sur `employee_bank_details`, avec états vides et refus sans permission ;
+- états d’erreur techniques distincts des états vides pour les widgets effectifs, salarié et Audit ;
+- chargement lazy natif Filament sans polling et absence d’accès direct aux implémentations internes Audit ;
 - redirection des invités vers `/admin/login` et `/employee/login` ;
 - impossibilité de franchir un panel par URL directe (`/admin/employees`, `/admin`, `/employee`) ;
 - refus d’un identifiant de panel inconnu ;
@@ -257,8 +290,11 @@ composer analyse
 
 ## 7. Limites actuelles
 
-- Les dashboards Administration et Salarié ne contiennent que des placeholders de présentation : aucune statistique RH, aucun indicateur de paie, de présence, de congés, de chantier ou de production, aucun graphique métier, aucune notification métier et aucune donnée fictive ne sont affichés. Les widgets métier restent à développer dans des tickets dédiés.
-- Le panel Salarié propose une page personnelle en lecture seule ; la modification des données personnelles, les données bancaires personnelles et une éventuelle capacité `employees.self.update` ne sont pas implémentées.
+- Les dashboards affichent uniquement les indicateurs disponibles dans `Employees` et les informations de lecture Audit existantes. Les fonctionnalités contrats, congés et absences, planning, pointages, déplacements, documents, préparation de paie et activité personnelle salarié restent explicitement indisponibles ; aucun compteur, graphique, statut ou donnée fictive n’est produit pour ces domaines non livrés.
+- Le panel Salarié propose une page personnelle en lecture seule et un résumé de dossier ; la modification des données personnelles, les données bancaires personnelles et une éventuelle capacité `employees.self.update` ne sont pas implémentées.
+- `AuditAvailabilityWidget` expose le résumé des contrôles de `AuditDiagnosticsService` sans secrets ; il ne remplace pas les commandes d’exploitation `audit:status` et `audit:post-deploy` et ne garantit pas à lui seul l’état des services externes non testés par ces diagnostics.
+- Les widgets métier sont en chargement lazy natif Filament : leur contenu est récupéré après le rendu initial de la page et peut rester en état de chargement si le client désactive JavaScript ou perd la connexion Livewire.
+- Les tests et vérifications navigateur utilisent SQLite `:memory:` ou une base SQLite isolée ; ils ne remplacent pas une validation de concurrence ou de performance sur MariaDB/MySQL cible.
 - Dans le panel Administration, `RoleResource` et `PermissionResource` sont en consultation seule : la création, la modification et la suppression des profils ou des permissions ne sont pas disponibles. `authorization.roles.manage` et `authorization.permissions.manage` restent déclarées sans interface de mutation associée.
 - `UserRoleAssignmentResource` ne propose que l’attribution, le changement et le retrait de profils système via `RoleAssignmentService`. Aucun profil personnalisé n’est assignable, aucun historique d’audit n’est conservé, aucune révocation globale de session n’est effectuée et aucune suppression ou désactivation de compte n’est exposée.
 - Les tests s’exécutent sur SQLite `:memory:` ; le retrait concurrent est simulé séquentiellement et ne prouve ni `lockForUpdate()`, ni les deadlocks, ni les courses multi-connexions. La validation réelle de concurrence MariaDB/MySQL est reportée à une étape d’intégration dédiée. La configuration de session en production (base de données/Redis) n’est pas validée par ces tests.

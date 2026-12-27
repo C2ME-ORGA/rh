@@ -18,8 +18,8 @@
             </h2>
 
             <p class="max-w-3xl text-sm leading-6 text-c2me-text-muted">
-                Retrouvez ici les prochaines synthèses et activités de l’administration. Les zones réservées
-                seront enrichies progressivement par les widgets métier dédiés.
+                Retrouvez ici la synthèse des effectifs autorisée et, selon votre profil, les informations
+                techniques disponibles. Les fonctionnalités non encore livrées sont signalées explicitement.
             </p>
         </div>
     </div>
