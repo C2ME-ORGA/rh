@@ -12,6 +12,7 @@ use App\Shared\Audit\Exceptions\AuditConfigurationException;
 use App\Shared\Audit\Exceptions\AuditTransactionException;
 use App\Shared\Audit\Support\AuditConfigurationGuard;
 use App\Shared\Audit\Support\AuditConnectionGuard;
+use App\Shared\Audit\Support\AuditContext;
 use App\Shared\Audit\Support\AuditEventValidator;
 use App\Shared\Audit\Support\AuditTransactionContext;
 use Closure;
@@ -29,6 +30,7 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
         private readonly AuditConfigurationGuard $configuration,
         private readonly AuditConnectionGuard $connections,
         private readonly AuditTransactionContext $transactionContext,
+        private readonly AuditContext $auditContext,
     ) {}
 
     public function run(
@@ -92,18 +94,32 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
         }
 
         if ($rollbackFailure !== null && $rollbackFailure !== $businessException) {
-            Log::critical('Échec critique du rollback de la transaction Audit contrôlée.', [
+            $rollbackContext = [
+                'incident_code' => AuditIncidentCode::AuditRollbackFailed->value,
+                'transaction_stage' => 'run.rollback',
                 'connection' => $connectionName,
-                'exception' => $rollbackFailure,
-                'business_exception' => $businessException,
-            ]);
+                'rollback_status' => 'failed',
+                'operation_status' => 'failed',
+                'exception_class' => $rollbackFailure::class,
+                'business_exception_class' => $businessException::class,
+            ];
+
+            $rollbackCorrelationId = $this->correlationId(
+                $failureEvent instanceof AuditEventData ? $failureEvent : null,
+            );
+
+            if ($rollbackCorrelationId !== null) {
+                $rollbackContext['correlation_id'] = $rollbackCorrelationId;
+            }
+
+            Log::critical('Échec critique du rollback de la transaction Audit contrôlée.', $rollbackContext);
 
             $this->reportIncident(
                 AuditIncidentCode::AuditRollbackFailed,
                 $auditEventAction
                     ?? ($failureEvent instanceof AuditEventData ? $failureEvent->action : 'audit.transaction'),
                 $rollbackFailure,
-                $failureEvent instanceof AuditEventData ? $failureEvent->correlationId : null,
+                $rollbackCorrelationId,
             );
         }
 
@@ -116,7 +132,9 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
                 $auditEventAction
                     ?? ($failureEvent instanceof AuditEventData ? $failureEvent->action : 'audit.transaction'),
                 $businessException,
-                $failureEvent instanceof AuditEventData ? $failureEvent->correlationId : null,
+                $this->correlationId(
+                    $failureEvent instanceof AuditEventData ? $failureEvent : null,
+                ),
             );
         }
 
@@ -134,12 +152,16 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
         try {
             $this->writeFailureEvent($failureEvent, $connection);
         } catch (Throwable $exception) {
-            $this->reportCriticalFailure($failureEvent, $exception);
+            $this->reportCriticalFailure(
+                $failureEvent,
+                $exception,
+                stage: 'record_failure.audit_write',
+            );
             $this->reportIncident(
                 AuditIncidentCode::AuditFailureEventRecordingFailed,
                 $failureEvent->action,
                 $exception,
-                $failureEvent->correlationId,
+                $this->correlationId($failureEvent),
             );
             throw $exception;
         }
@@ -168,16 +190,21 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
             $failureAction = $resolvedEvent instanceof AuditEventData
                 ? $resolvedEvent->action
                 : 'audit.failure_event';
-            $failureCorrelationId = $resolvedEvent instanceof AuditEventData
-                ? $resolvedEvent->correlationId
-                : null;
 
-            $this->reportCriticalFailure($resolvedEvent, $auditException, $businessException);
+            $this->reportCriticalFailure(
+                $resolvedEvent,
+                $auditException,
+                $businessException,
+                stage: 'run.failure_event_write',
+                rollbackStatus: 'completed',
+            );
             $this->reportIncident(
                 AuditIncidentCode::AuditFailureEventRecordingFailed,
                 $failureAction,
                 $auditException,
-                $failureCorrelationId,
+                $this->correlationId(
+                    $resolvedEvent instanceof AuditEventData ? $resolvedEvent : null,
+                ),
             );
         }
     }
@@ -220,16 +247,32 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
             $rollbackFailure = $this->rollBackManagedTransaction($database);
 
             if ($rollbackFailure !== null && $rollbackFailure !== $exception) {
-                Log::critical('Échec critique du rollback de la transaction Audit d’échec.', [
+                $rollbackContext = [
+                    'incident_code' => AuditIncidentCode::AuditRollbackFailed->value,
+                    'transaction_stage' => 'failure_event.rollback',
                     'connection' => $connectionName,
-                    'exception' => $rollbackFailure,
-                ]);
+                    'rollback_status' => 'failed',
+                    'operation_status' => 'failed',
+                    'exception_class' => $rollbackFailure::class,
+                    'audit_exception_class' => $exception::class,
+                    'audit_event_uuid' => $failureEvent->eventUuid,
+                    'audit_action' => $failureEvent->action,
+                    'failure_reason' => $failureEvent->failureReason?->value,
+                ];
+
+                $rollbackCorrelationId = $this->correlationId($failureEvent);
+
+                if ($rollbackCorrelationId !== null) {
+                    $rollbackContext['correlation_id'] = $rollbackCorrelationId;
+                }
+
+                Log::critical('Échec critique du rollback de la transaction Audit d’échec.', $rollbackContext);
 
                 $this->reportIncident(
                     AuditIncidentCode::AuditRollbackFailed,
                     $failureEvent->action,
                     $rollbackFailure,
-                    $failureEvent->correlationId,
+                    $rollbackCorrelationId,
                 );
             }
 
@@ -241,7 +284,7 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
                     AuditIncidentCode::AuditCorruptionDetected,
                     $failureEvent->action,
                     $exception,
-                    $failureEvent->correlationId,
+                    $this->correlationId($failureEvent),
                 );
             }
 
@@ -327,22 +370,41 @@ final class DatabaseAuditTransactionManager implements AuditTransactionManager
         ?AuditEventData $event,
         Throwable $auditException,
         ?Throwable $businessException = null,
+        string $stage = 'failure_event.write',
+        ?string $rollbackStatus = null,
     ): void {
         $context = [
+            'incident_code' => AuditIncidentCode::AuditFailureEventRecordingFailed->value,
+            'transaction_stage' => $stage,
             'audit_event_uuid' => $event?->eventUuid,
             'audit_action' => $event?->action,
             'failure_reason' => $event?->failureReason?->value,
-            'exception' => $auditException,
+            'exception_class' => $auditException::class,
         ];
 
+        if ($rollbackStatus !== null) {
+            $context['rollback_status'] = $rollbackStatus;
+        }
+
         if ($businessException !== null) {
-            $context['business_exception'] = $businessException;
+            $context['business_exception_class'] = $businessException::class;
+        }
+
+        $correlationId = $this->correlationId($event);
+
+        if ($correlationId !== null) {
+            $context['correlation_id'] = $correlationId;
         }
 
         Log::critical(
             'Échec critique de l’Audit : impossible d’enregistrer un événement d’échec.',
             $context,
         );
+    }
+
+    private function correlationId(?AuditEventData $event = null): ?string
+    {
+        return $event?->correlationId ?? $this->auditContext->current();
     }
 
     private function reportIncident(

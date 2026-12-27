@@ -11,16 +11,23 @@ use App\Shared\Audit\Enums\AuditFailureReason;
 use App\Shared\Audit\Enums\AuditOutcome;
 use App\Shared\Audit\Exceptions\AuditConfigurationException;
 use App\Shared\Audit\Exceptions\AuditTransactionException;
+use App\Shared\Audit\Support\AuditContext;
 use App\Shared\Audit\Support\AuditTransactionContext;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\QueryException;
+use Illuminate\Database\SQLiteConnection;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Mockery;
+use PDOException;
+use ReflectionProperty;
 use RuntimeException;
 use Tests\TestCase;
+use Throwable;
 
 class AuditTransactionalReliabilityTest extends TestCase
 {
@@ -58,12 +65,14 @@ class AuditTransactionalReliabilityTest extends TestCase
         AuditFailureReason $reason = AuditFailureReason::OperationFailed,
         ?string $eventUuid = null,
         array $properties = [],
+        ?string $correlationId = null,
     ): AuditEventData {
         return new AuditEventData(
             action: $action,
             actorType: AuditActorType::System,
             outcome: AuditOutcome::Failure,
             failureReason: $reason,
+            correlationId: $correlationId,
             eventUuid: $eventUuid,
             properties: $properties,
         );
@@ -189,7 +198,7 @@ class AuditTransactionalReliabilityTest extends TestCase
                     action: 'user.created',
                     actorType: AuditActorType::System,
                 ),
-                failureEvent: function (\Throwable $exception) use (&$failureFactoryRanAtLevel): AuditEventData {
+                failureEvent: function (Throwable $exception) use (&$failureFactoryRanAtLevel): AuditEventData {
                     $failureFactoryRanAtLevel = DB::connection()->transactionLevel();
 
                     $this->assertSame('Simulated business failure', $exception->getMessage());
@@ -222,7 +231,9 @@ class AuditTransactionalReliabilityTest extends TestCase
 
     public function test_failure_event_recording_failure_is_logged_critical_and_original_exception_propagates(): void
     {
-        Log::spy();
+        $correlationId = (string) Str::uuid();
+        $entries = [];
+        $this->captureLogs($entries);
 
         $duplicateUuid = (string) Str::uuid();
 
@@ -245,7 +256,10 @@ class AuditTransactionalReliabilityTest extends TestCase
                     action: 'user.created',
                     actorType: AuditActorType::System,
                 ),
-                failureEvent: $this->failureEvent(eventUuid: $duplicateUuid),
+                failureEvent: $this->failureEvent(
+                    eventUuid: $duplicateUuid,
+                    correlationId: $correlationId,
+                ),
             );
         } catch (RuntimeException $exception) {
             $caught = $exception;
@@ -256,18 +270,28 @@ class AuditTransactionalReliabilityTest extends TestCase
         $this->assertDatabaseCount('users', 0);
         $this->assertDatabaseCount('activity_log', 1);
 
-        Log::shouldHaveReceived('critical')
-            ->once()
-            ->withArgs(function (string $message, array $context): bool {
-                return str_contains($message, 'Audit')
-                    && ($context['exception'] ?? null) instanceof QueryException
-                    && ($context['business_exception'] ?? null) instanceof RuntimeException;
-            });
+        $log = $this->singleCriticalLog($entries);
+
+        $this->assertStringContainsString('Audit', $log['message']);
+        $this->assertSame([
+            'incident_code' => 'audit_failure_event_recording_failed',
+            'transaction_stage' => 'run.failure_event_write',
+            'audit_event_uuid' => $duplicateUuid,
+            'audit_action' => 'user.created',
+            'failure_reason' => 'operation_failed',
+            'exception_class' => UniqueConstraintViolationException::class,
+            'rollback_status' => 'completed',
+            'business_exception_class' => RuntimeException::class,
+            'correlation_id' => $correlationId,
+        ], $log['context']);
+        $this->assertNoThrowableInLog($entries);
     }
 
     public function test_standalone_failure_recording_failure_is_logged_critical_and_rethrown(): void
     {
-        Log::spy();
+        $correlationId = (string) Str::uuid();
+        $entries = [];
+        $this->captureLogs($entries);
 
         $duplicateUuid = (string) Str::uuid();
 
@@ -280,7 +304,10 @@ class AuditTransactionalReliabilityTest extends TestCase
         $caught = null;
 
         try {
-            $this->manager()->recordFailure($this->failureEvent(eventUuid: $duplicateUuid));
+            $this->manager()->recordFailure($this->failureEvent(
+                eventUuid: $duplicateUuid,
+                correlationId: $correlationId,
+            ));
         } catch (QueryException $exception) {
             $caught = $exception;
         }
@@ -288,10 +315,223 @@ class AuditTransactionalReliabilityTest extends TestCase
         $this->assertInstanceOf(QueryException::class, $caught);
         $this->assertDatabaseCount('activity_log', 1);
 
-        Log::shouldHaveReceived('critical')
-            ->once()
-            ->withArgs(fn (string $message, array $context): bool => str_contains($message, 'Audit')
-                && ($context['exception'] ?? null) instanceof QueryException);
+        $log = $this->singleCriticalLog($entries);
+
+        $this->assertStringContainsString('Audit', $log['message']);
+        $this->assertSame('audit_failure_event_recording_failed', $log['context']['incident_code']);
+        $this->assertSame('record_failure.audit_write', $log['context']['transaction_stage']);
+        $this->assertSame($caught::class, $log['context']['exception_class']);
+        $this->assertSame($correlationId, $log['context']['correlation_id']);
+        $this->assertArrayNotHasKey('rollback_status', $log['context']);
+        $this->assertArrayNotHasKey('business_exception_class', $log['context']);
+        $this->assertArrayNotHasKey('exception', $log['context']);
+        $this->assertArrayNotHasKey('business_exception', $log['context']);
+        $this->assertNoThrowableInLog($entries);
+    }
+
+    public function test_failure_event_recording_failure_log_omits_sensitive_business_exception_message_and_payload(): void
+    {
+        $correlationId = (string) Str::uuid();
+        $businessSecret = 'password=SuperSecretBusiness-9383';
+        $businessException = new RuntimeException($businessSecret);
+        $entries = [];
+        $this->captureLogs($entries);
+
+        $duplicateUuid = (string) Str::uuid();
+
+        $this->logger()->record(new AuditEventData(
+            action: 'user.created',
+            actorType: AuditActorType::System,
+            eventUuid: $duplicateUuid,
+        ));
+
+        $caught = null;
+
+        try {
+            $this->manager()->run(
+                operation: function () use ($businessException): never {
+                    throw $businessException;
+                },
+                successEvent: fn (): AuditEventData => new AuditEventData(
+                    action: 'user.created',
+                    actorType: AuditActorType::System,
+                ),
+                failureEvent: $this->failureEvent(
+                    eventUuid: $duplicateUuid,
+                    correlationId: $correlationId,
+                ),
+            );
+        } catch (RuntimeException $exception) {
+            $caught = $exception;
+        }
+
+        $this->assertSame($businessException, $caught);
+        $this->assertStringContainsString($businessSecret, $caught->getMessage());
+
+        $log = $this->singleCriticalLog($entries);
+        $serialized = $this->serializeLog($log);
+
+        $this->assertSame([
+            'incident_code',
+            'transaction_stage',
+            'audit_event_uuid',
+            'audit_action',
+            'failure_reason',
+            'exception_class',
+            'rollback_status',
+            'business_exception_class',
+            'correlation_id',
+        ], array_keys($log['context']));
+        $this->assertTrue(is_a($log['context']['exception_class'], QueryException::class, true));
+        $this->assertSame($businessException::class, $log['context']['business_exception_class']);
+        $this->assertSame($correlationId, $log['context']['correlation_id']);
+        $this->assertStringNotContainsString($businessSecret, $serialized);
+        $this->assertStringNotContainsString('SQLSTATE', $serialized);
+        $this->assertStringNotContainsString('activity_log', $serialized);
+        $this->assertArrayNotHasKey('exception', $log['context']);
+        $this->assertArrayNotHasKey('business_exception', $log['context']);
+        $this->assertArrayNotHasKey('message', $log['context']);
+        $this->assertArrayNotHasKey('trace', $log['context']);
+        $this->assertNoThrowableInLog($entries);
+    }
+
+    public function test_run_logs_rollback_failure_without_exception_payload_and_propagates_business_exception(): void
+    {
+        $connectionName = DB::connection()->getName();
+        $correlationId = (string) Str::uuid();
+        $businessSecret = 'password=SuperSecretBusinessRollback-9385';
+        $rollbackSecret = 'Rollback secret 9386';
+        $businessException = new RuntimeException($businessSecret);
+        $rollbackException = new PDOException($rollbackSecret);
+        $entries = [];
+        $this->captureLogs($entries);
+
+        $caught = null;
+
+        $this->app->make(AuditContext::class)->runWith(
+            $correlationId,
+            function () use (&$caught, $businessException, $rollbackException): void {
+                $this->withFailingRollbackConnection(
+                    $rollbackException,
+                    function () use (&$caught, $businessException): void {
+                        try {
+                            $this->manager()->run(
+                                operation: function () use ($businessException): never {
+                                    throw $businessException;
+                                },
+                                successEvent: fn (): AuditEventData => new AuditEventData(
+                                    action: 'user.created',
+                                    actorType: AuditActorType::System,
+                                ),
+                                failureEvent: null,
+                            );
+                        } catch (Throwable $exception) {
+                            $caught = $exception;
+                        }
+                    },
+                );
+            },
+        );
+
+        $this->assertSame($businessException, $caught);
+
+        $log = $this->singleCriticalLog($entries);
+
+        $this->assertStringContainsString('rollback de la transaction Audit contrôlée', $log['message']);
+        $this->assertSame([
+            'incident_code' => 'audit_rollback_failed',
+            'transaction_stage' => 'run.rollback',
+            'connection' => $connectionName,
+            'rollback_status' => 'failed',
+            'operation_status' => 'failed',
+            'exception_class' => PDOException::class,
+            'business_exception_class' => $businessException::class,
+            'correlation_id' => $correlationId,
+        ], $log['context']);
+
+        $serialized = $this->serializeLog($log);
+
+        $this->assertStringNotContainsString($businessSecret, $serialized);
+        $this->assertStringNotContainsString($rollbackSecret, $serialized);
+        $this->assertNoThrowableInLog($entries);
+    }
+
+    public function test_record_failure_logs_audit_write_failure_and_rollback_failure_with_distinct_classes(): void
+    {
+        $correlationId = (string) Str::uuid();
+        $auditSecret = 'password=SuperSecretAuditWrite-9387';
+        $rollbackSecret = 'Rollback failure secret 9388';
+        $auditException = new RuntimeException($auditSecret);
+        $rollbackException = new PDOException($rollbackSecret);
+        $event = $this->failureEvent(
+            eventUuid: (string) Str::uuid(),
+            correlationId: $correlationId,
+        );
+
+        $this->app->instance(AuditLogger::class, new class($auditException) implements AuditLogger
+        {
+            public function __construct(
+                private readonly Throwable $exception,
+            ) {}
+
+            public function record(AuditEventData $event): void
+            {
+                throw $this->exception;
+            }
+        });
+
+        $entries = [];
+        $this->captureLogs($entries);
+
+        $caught = null;
+
+        $this->withFailingRollbackConnection(
+            $rollbackException,
+            function () use (&$caught, $event): void {
+                try {
+                    $this->manager()->recordFailure($event);
+                } catch (Throwable $exception) {
+                    $caught = $exception;
+                }
+            },
+        );
+
+        $this->assertSame($auditException, $caught);
+
+        $criticalLogs = $this->criticalLogs($entries);
+        $this->assertCount(2, $criticalLogs);
+
+        $rollbackLog = $this->criticalLogWithStage($criticalLogs, 'failure_event.rollback');
+        $this->assertSame('audit_rollback_failed', $rollbackLog['context']['incident_code']);
+        $this->assertSame(DB::connection()->getName(), $rollbackLog['context']['connection']);
+        $this->assertSame('failed', $rollbackLog['context']['rollback_status']);
+        $this->assertSame('failed', $rollbackLog['context']['operation_status']);
+        $this->assertSame(PDOException::class, $rollbackLog['context']['exception_class']);
+        $this->assertSame($auditException::class, $rollbackLog['context']['audit_exception_class']);
+        $this->assertSame($event->eventUuid, $rollbackLog['context']['audit_event_uuid']);
+        $this->assertSame($event->action, $rollbackLog['context']['audit_action']);
+        $this->assertSame('operation_failed', $rollbackLog['context']['failure_reason']);
+        $this->assertSame($correlationId, $rollbackLog['context']['correlation_id']);
+
+        $writeLog = $this->criticalLogWithStage($criticalLogs, 'record_failure.audit_write');
+        $this->assertSame('audit_failure_event_recording_failed', $writeLog['context']['incident_code']);
+        $this->assertSame($auditException::class, $writeLog['context']['exception_class']);
+        $this->assertSame($correlationId, $writeLog['context']['correlation_id']);
+        $this->assertArrayNotHasKey('rollback_status', $writeLog['context']);
+
+        foreach ([$rollbackLog, $writeLog] as $log) {
+            $this->assertArrayNotHasKey('exception', $log['context']);
+            $this->assertArrayNotHasKey('business_exception', $log['context']);
+            $this->assertArrayNotHasKey('message', $log['context']);
+            $this->assertArrayNotHasKey('trace', $log['context']);
+            $this->assertArrayNotHasKey('previous', $log['context']);
+        }
+
+        $serialized = $this->serializeLog($rollbackLog).$this->serializeLog($writeLog);
+
+        $this->assertStringNotContainsString($auditSecret, $serialized);
+        $this->assertStringNotContainsString($rollbackSecret, $serialized);
+        $this->assertNoThrowableInLog($entries);
     }
 
     public function test_failure_event_rejects_a_success_event_and_does_not_run_the_business_operation(): void
@@ -418,7 +658,7 @@ class AuditTransactionalReliabilityTest extends TestCase
                     subjectType: User::class,
                     subjectId: (int) $user->getKey(),
                 ),
-                failureEvent: function (\Throwable $exception) use (&$failureFactoryRan): AuditEventData {
+                failureEvent: function (Throwable $exception) use (&$failureFactoryRan): AuditEventData {
                     $failureFactoryRan = true;
 
                     return $this->failureEvent();
@@ -807,7 +1047,7 @@ class AuditTransactionalReliabilityTest extends TestCase
                     action: 'user.created',
                     actorType: AuditActorType::System,
                 ),
-                failureEvent: fn (\Throwable $exception): AuditEventData => $this->failureEvent(
+                failureEvent: fn (Throwable $exception): AuditEventData => $this->failureEvent(
                     reason: AuditFailureReason::TechnicalError,
                     properties: ['source' => 'api'],
                 ),
@@ -822,5 +1062,129 @@ class AuditTransactionalReliabilityTest extends TestCase
         $this->assertStringNotContainsString('SuperSecretToken123', $serialized);
         $this->assertStringNotContainsString('password', $serialized);
         $this->assertSame('technical_error', json_decode((string) $row->properties, true, flags: JSON_THROW_ON_ERROR)['failure_reason']);
+    }
+
+    /**
+     * @param  list<array{level: string, message: string, context: array<string, mixed>}>  $entries
+     */
+    private function captureLogs(array &$entries): void
+    {
+        $logger = Mockery::mock();
+        $logger->shouldIgnoreMissing();
+
+        foreach (['critical', 'error', 'warning'] as $level) {
+            $logger->shouldReceive($level)->andReturnUsing(
+                function (string $message, array $context = []) use (&$entries, $level): void {
+                    $entries[] = [
+                        'level' => $level,
+                        'message' => $message,
+                        'context' => $context,
+                    ];
+                },
+            );
+        }
+
+        Log::swap($logger);
+    }
+
+    /**
+     * @param  list<array{level: string, message: string, context: array<string, mixed>}>  $entries
+     * @return list<array{level: string, message: string, context: array<string, mixed>}>
+     */
+    private function criticalLogs(array $entries): array
+    {
+        return array_values(array_filter(
+            $entries,
+            fn (array $entry): bool => $entry['level'] === 'critical',
+        ));
+    }
+
+    /**
+     * @param  list<array{level: string, message: string, context: array<string, mixed>}>  $entries
+     * @return array{level: string, message: string, context: array<string, mixed>}
+     */
+    private function singleCriticalLog(array $entries): array
+    {
+        $criticalLogs = $this->criticalLogs($entries);
+
+        $this->assertCount(1, $criticalLogs);
+
+        return $criticalLogs[0];
+    }
+
+    /**
+     * @param  list<array{level: string, message: string, context: array<string, mixed>}>  $criticalLogs
+     * @return array{level: string, message: string, context: array<string, mixed>}
+     */
+    private function criticalLogWithStage(array $criticalLogs, string $stage): array
+    {
+        $matchingLogs = array_values(array_filter(
+            $criticalLogs,
+            fn (array $log): bool => ($log['context']['transaction_stage'] ?? null) === $stage,
+        ));
+
+        $this->assertCount(1, $matchingLogs);
+
+        return $matchingLogs[0];
+    }
+
+    /**
+     * @param  list<array{level: string, message: string, context: array<string, mixed>}>  $entries
+     */
+    private function assertNoThrowableInLog(array $entries): void
+    {
+        array_walk_recursive($entries, function (mixed $value, string|int $key): void {
+            $this->assertNotInstanceOf(Throwable::class, $value);
+        });
+    }
+
+    /**
+     * @param  array{level: string, message: string, context: array<string, mixed>}  $log
+     */
+    private function serializeLog(array $log): string
+    {
+        return json_encode([
+            'message' => $log['message'],
+            'context' => $log['context'],
+        ], JSON_THROW_ON_ERROR);
+    }
+
+    private function withFailingRollbackConnection(Throwable $rollbackException, callable $callback): void
+    {
+        $databaseManager = $this->app->make('db');
+        $connectionsProperty = new ReflectionProperty($databaseManager, 'connections');
+        $connections = $connectionsProperty->getValue($databaseManager);
+
+        $originalConnection = DB::connection();
+        $connectionName = $originalConnection->getName();
+
+        $failingConnection = new class($originalConnection->getPdo(), $originalConnection->getDatabaseName(), $originalConnection->getTablePrefix(), $originalConnection->getConfig()) extends SQLiteConnection
+        {
+            public ?Throwable $rollbackException = null;
+
+            public function rollBack($toLevel = null)
+            {
+                if ($this->rollbackException !== null) {
+                    throw $this->rollbackException;
+                }
+
+                parent::rollBack($toLevel);
+            }
+        };
+        $failingConnection->rollbackException = $rollbackException;
+
+        $connections[$connectionName] = $failingConnection;
+        $connectionsProperty->setValue($databaseManager, $connections);
+
+        try {
+            $callback();
+        } finally {
+            if ($originalConnection->getPdo()->inTransaction()) {
+                $originalConnection->getPdo()->rollBack();
+            }
+
+            $connections[$connectionName] = $originalConnection;
+            $connectionsProperty->setValue($databaseManager, $connections);
+        }
     }
 }
