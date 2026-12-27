@@ -7,13 +7,18 @@ use App\Domains\Employees\Actions\UpdateEmployee;
 use App\Domains\Employees\Models\Employee;
 use App\Domains\Employees\Services\EmployeeAccountManager;
 use App\Models\User;
+use App\Shared\Audit\Contracts\AuditLogger;
+use App\Shared\Audit\Data\AuditEventData;
+use App\Shared\Audit\Exceptions\AuditTransactionException;
 use App\Shared\Authorization\Enums\SystemRole;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use LogicException;
+use RuntimeException;
 
 class EmployeeUserAssociationTest extends EmployeeTestCase
 {
@@ -49,16 +54,217 @@ class EmployeeUserAssociationTest extends EmployeeTestCase
 
         $this->assertSame($target->getKey(), $employee->fresh()?->user_id);
         $this->assertNull($target->fresh()?->role_id);
+        $this->assertSame(1, DB::table('activity_log')->count());
 
         $accountManager->detach($employee, $manager);
 
         $this->assertNull($employee->fresh()?->user_id);
+        $this->assertSame(2, DB::table('activity_log')->count());
 
         $accountManager->detach($employee, $manager);
 
         $this->assertNull($employee->fresh()?->user_id);
         $this->assertNull($target->fresh()?->role_id);
         $this->assertNull($target->fresh()?->employee);
+        $this->assertSame(2, DB::table('activity_log')->count());
+    }
+
+    public function test_attach_records_exactly_one_account_attached_audit_event_with_minimal_data(): void
+    {
+        $actor = $this->makeUser('actor-attach@example.test', SystemRole::Management);
+        $employee = $this->createEmployeeAs($actor, [
+            'birth_name' => 'SecretBirthName',
+            'first_names' => 'SecretFirstNames',
+            'personal_email' => 'secret.employee@example.test',
+        ]);
+        $target = User::factory()->create([
+            'name' => 'SecretAccountName',
+            'email' => 'secret.account@example.test',
+        ]);
+
+        app(EmployeeAccountManager::class)->attach($employee, $target, $actor);
+
+        $this->assertSame($target->getKey(), $employee->fresh()?->user_id);
+        $this->assertSame(1, DB::table('activity_log')->count());
+
+        $row = DB::table('activity_log')->firstOrFail();
+
+        $this->assertMinimalAccountAuditEvent(
+            row: $row,
+            action: 'employees.account_attached',
+            actor: $actor,
+            employee: $employee,
+            sensitiveValues: [
+                'SecretBirthName',
+                'SecretFirstNames',
+                'secret.employee@example.test',
+                'SecretAccountName',
+                'secret.account@example.test',
+            ],
+        );
+        $this->assertSame(0, DB::connection()->transactionLevel());
+    }
+
+    public function test_detach_records_exactly_one_account_detached_audit_event_with_minimal_data(): void
+    {
+        $actor = $this->makeUser('actor-detach@example.test', SystemRole::Management);
+        $employee = $this->createEmployeeAs($actor, [
+            'birth_name' => 'DetachedBirthName',
+            'first_names' => 'DetachedFirstNames',
+            'personal_email' => 'detached.employee@example.test',
+        ]);
+        $target = User::factory()->create([
+            'name' => 'DetachedAccountName',
+            'email' => 'detached.account@example.test',
+        ]);
+
+        DB::table('employees')
+            ->where('id', $employee->getKey())
+            ->update(['user_id' => $target->getKey()]);
+
+        app(EmployeeAccountManager::class)->detach($employee, $actor);
+
+        $this->assertNull($employee->fresh()?->user_id);
+        $this->assertSame(1, DB::table('activity_log')->count());
+
+        $row = DB::table('activity_log')->firstOrFail();
+
+        $this->assertMinimalAccountAuditEvent(
+            row: $row,
+            action: 'employees.account_detached',
+            actor: $actor,
+            employee: $employee,
+            sensitiveValues: [
+                'DetachedBirthName',
+                'DetachedFirstNames',
+                'detached.employee@example.test',
+                'DetachedAccountName',
+                'detached.account@example.test',
+            ],
+        );
+        $this->assertSame(0, DB::connection()->transactionLevel());
+    }
+
+    public function test_detach_without_association_returns_employee_without_event(): void
+    {
+        $actor = $this->makeUser('actor-noop@example.test', SystemRole::Management);
+        $employee = $this->createEmployeeAs($actor);
+
+        $detached = app(EmployeeAccountManager::class)->detach($employee, $actor);
+
+        $this->assertSame((int) $employee->getKey(), (int) $detached->getKey());
+        $this->assertNull($detached->user_id);
+        $this->assertNull($employee->fresh()?->user_id);
+        $this->assertSame(0, DB::table('activity_log')->count());
+        $this->assertSame(0, DB::connection()->transactionLevel());
+    }
+
+    public function test_attach_audit_failure_rolls_back_association_and_propagates_exception(): void
+    {
+        $actor = $this->makeUser('actor-attach-failure@example.test', SystemRole::Management);
+        $employee = $this->createEmployeeAs($actor);
+        $target = $this->makeUser('target-attach-failure@example.test');
+        $logger = new class implements AuditLogger
+        {
+            public ?AuditEventData $recordedEvent = null;
+
+            public function record(AuditEventData $event): void
+            {
+                $this->recordedEvent = $event;
+
+                throw new RuntimeException('Audit indisponible');
+            }
+        };
+        $this->app->instance(AuditLogger::class, $logger);
+
+        try {
+            app(EmployeeAccountManager::class)->attach($employee, $target, $actor);
+            $this->fail('L’échec d’écriture Audit aurait dû être propagé.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Audit indisponible', $exception->getMessage());
+        }
+
+        $this->assertNull($employee->fresh()?->user_id);
+        $this->assertSame(0, DB::table('activity_log')->count());
+        $this->assertSame(0, DB::connection()->transactionLevel());
+        $this->assertNotNull($logger->recordedEvent);
+        $this->assertSame('employees.account_attached', $logger->recordedEvent->action);
+    }
+
+    public function test_detach_audit_failure_restores_association_and_propagates_exception(): void
+    {
+        $actor = $this->makeUser('actor-detach-failure@example.test', SystemRole::Management);
+        $employee = $this->createEmployeeAs($actor);
+        $target = $this->makeUser('target-detach-failure@example.test');
+        $logger = new class implements AuditLogger
+        {
+            public ?AuditEventData $recordedEvent = null;
+
+            public function record(AuditEventData $event): void
+            {
+                $this->recordedEvent = $event;
+
+                throw new RuntimeException('Audit indisponible');
+            }
+        };
+        $this->app->instance(AuditLogger::class, $logger);
+
+        DB::table('employees')
+            ->where('id', $employee->getKey())
+            ->update(['user_id' => $target->getKey()]);
+
+        try {
+            app(EmployeeAccountManager::class)->detach($employee, $actor);
+            $this->fail('L’échec d’écriture Audit aurait dû être propagé.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Audit indisponible', $exception->getMessage());
+        }
+
+        $this->assertSame($target->getKey(), $employee->fresh()?->user_id);
+        $this->assertSame(0, DB::table('activity_log')->count());
+        $this->assertSame(0, DB::connection()->transactionLevel());
+        $this->assertNotNull($logger->recordedEvent);
+        $this->assertSame('employees.account_detached', $logger->recordedEvent->action);
+    }
+
+    public function test_account_manager_refuses_external_transaction_without_modification(): void
+    {
+        $actor = $this->makeUser('actor-external@example.test', SystemRole::Management);
+        $employee = $this->createEmployeeAs($actor);
+        $target = $this->makeUser('target-external@example.test');
+        $associatedEmployee = $this->createEmployeeAs($actor);
+        $associatedTarget = $this->makeUser('target-associated-external@example.test');
+        $accountManager = app(EmployeeAccountManager::class);
+        $accountManager->attach($associatedEmployee, $associatedTarget, $actor);
+        $connection = DB::connection();
+
+        $connection->beginTransaction();
+
+        try {
+            try {
+                $accountManager->attach($employee, $target, $actor);
+                $this->fail('Une transaction externe aurait dû être refusée pour l’association.');
+            } catch (AuditTransactionException $exception) {
+                $this->assertStringContainsString('Transaction externe active', $exception->getMessage());
+            }
+
+            $this->assertNull($employee->fresh()?->user_id);
+
+            try {
+                $accountManager->detach($associatedEmployee, $actor);
+                $this->fail('Une transaction externe aurait dû être refusée pour la dissociation.');
+            } catch (AuditTransactionException $exception) {
+                $this->assertStringContainsString('Transaction externe active', $exception->getMessage());
+            }
+
+            $this->assertSame($associatedTarget->getKey(), $associatedEmployee->fresh()?->user_id);
+            $this->assertSame(1, DB::table('activity_log')->count());
+            $this->assertSame(1, $connection->transactionLevel());
+        } finally {
+            $connection->rollBack();
+        }
+
+        $this->assertSame(0, DB::connection()->transactionLevel());
     }
 
     public function test_account_manager_requires_global_employees_update_permission(): void
@@ -80,6 +286,23 @@ class EmployeeUserAssociationTest extends EmployeeTestCase
                 $this->fail('Une association aurait dû être refusée.');
             } catch (AuthorizationException) {
                 $this->assertNull($employee->fresh()?->user_id);
+                $this->assertSame(0, DB::table('activity_log')->count());
+                $this->assertSame(0, DB::connection()->transactionLevel());
+            }
+        }
+
+        DB::table('employees')
+            ->where('id', $employee->getKey())
+            ->update(['user_id' => $target->getKey()]);
+
+        foreach ($unauthorizedActors as $actor) {
+            try {
+                $accountManager->detach($employee, $actor);
+                $this->fail('Une dissociation aurait dû être refusée.');
+            } catch (AuthorizationException) {
+                $this->assertSame($target->getKey(), $employee->fresh()?->user_id);
+                $this->assertSame(0, DB::table('activity_log')->count());
+                $this->assertSame(0, DB::connection()->transactionLevel());
             }
         }
     }
@@ -90,9 +313,29 @@ class EmployeeUserAssociationTest extends EmployeeTestCase
         $employee = $this->createEmployeeAs($manager);
         $target = $this->makeUser('target@example.test');
 
-        $this->expectException(AuthorizationException::class);
+        $this->assertSame(0, DB::table('activity_log')->count());
 
-        app(EmployeeAccountManager::class)->attach($employee, $target);
+        try {
+            app(EmployeeAccountManager::class)->attach($employee, $target);
+            $this->fail('Une association sans acteur authentifié aurait dû être refusée.');
+        } catch (AuthorizationException) {
+            $this->assertNull($employee->fresh()?->user_id);
+            $this->assertSame(0, DB::table('activity_log')->count());
+            $this->assertSame(0, DB::connection()->transactionLevel());
+        }
+
+        DB::table('employees')
+            ->where('id', $employee->getKey())
+            ->update(['user_id' => $target->getKey()]);
+
+        try {
+            app(EmployeeAccountManager::class)->detach($employee);
+            $this->fail('Une dissociation sans acteur authentifié aurait dû être refusée.');
+        } catch (AuthorizationException) {
+            $this->assertSame($target->getKey(), $employee->fresh()?->user_id);
+            $this->assertSame(0, DB::table('activity_log')->count());
+            $this->assertSame(0, DB::connection()->transactionLevel());
+        }
     }
 
     public function test_account_manager_rejects_employee_already_associated(): void
@@ -110,6 +353,8 @@ class EmployeeUserAssociationTest extends EmployeeTestCase
             $this->fail('Un salarié déjà associé aurait dû être refusé.');
         } catch (LogicException) {
             $this->assertSame($firstUser->getKey(), $employee->fresh()?->user_id);
+            $this->assertSame(1, DB::table('activity_log')->count());
+            $this->assertSame(0, DB::connection()->transactionLevel());
         }
     }
 
@@ -129,6 +374,8 @@ class EmployeeUserAssociationTest extends EmployeeTestCase
         } catch (LogicException) {
             $this->assertNull($secondEmployee->fresh()?->user_id);
             $this->assertSame($firstEmployee->getKey(), $target->fresh()?->employee?->getKey());
+            $this->assertSame(1, DB::table('activity_log')->count());
+            $this->assertSame(0, DB::connection()->transactionLevel());
         }
     }
 
@@ -143,6 +390,8 @@ class EmployeeUserAssociationTest extends EmployeeTestCase
             $this->fail('Un utilisateur inexistant aurait dû être refusé.');
         } catch (ModelNotFoundException) {
             $this->assertNull($employee->fresh()?->user_id);
+            $this->assertSame(0, DB::table('activity_log')->count());
+            $this->assertSame(0, DB::connection()->transactionLevel());
         }
     }
 
@@ -270,5 +519,66 @@ class EmployeeUserAssociationTest extends EmployeeTestCase
         $this->assertNotNull($transactionLevel);
         $this->assertSame(1, $transactionLevel);
         $this->assertSame($target->getKey(), $employee->fresh()?->user_id);
+        $this->assertSame(0, DB::connection()->transactionLevel());
+        $this->assertSame(1, DB::table('activity_log')->count());
+    }
+
+    /**
+     * @param  list<string>  $sensitiveValues
+     */
+    private function assertMinimalAccountAuditEvent(
+        object $row,
+        string $action,
+        User $actor,
+        Employee $employee,
+        array $sensitiveValues,
+    ): void {
+        $properties = $this->decodeProperties((string) $row->properties);
+        $keys = array_keys($properties);
+        sort($keys, SORT_STRING);
+
+        $this->assertSame($action, $row->description);
+        $this->assertSame('audit', $row->log_name);
+        $this->assertSame((new User)->getMorphClass(), $row->causer_type);
+        $this->assertSame((int) $actor->getKey(), (int) $row->causer_id);
+        $this->assertSame(Employee::class, $row->subject_type);
+        $this->assertSame((int) $employee->getKey(), (int) $row->subject_id);
+        $this->assertNull($row->event);
+        $this->assertNull($row->attribute_changes);
+        $this->assertSame([
+            'actor_type',
+            'failure_reason',
+            'ip_address',
+            'outcome',
+        ], $keys);
+        $this->assertSame('user', $properties['actor_type']);
+        $this->assertSame('success', $properties['outcome']);
+        $this->assertNull($properties['failure_reason']);
+
+        if ($properties['ip_address'] !== null) {
+            $this->assertIsString($properties['ip_address']);
+            $this->assertNotFalse(filter_var($properties['ip_address'], FILTER_VALIDATE_IP));
+        }
+
+        $this->assertIsString($row->correlation_id);
+        $this->assertTrue(Str::isUuid($row->correlation_id));
+
+        $serialized = json_encode((array) $row, JSON_THROW_ON_ERROR);
+
+        foreach ($sensitiveValues as $sensitiveValue) {
+            $this->assertStringNotContainsString($sensitiveValue, $serialized);
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function decodeProperties(string $properties): array
+    {
+        $decoded = json_decode($properties, true, flags: JSON_THROW_ON_ERROR);
+
+        $this->assertIsArray($decoded);
+
+        return $decoded;
     }
 }
