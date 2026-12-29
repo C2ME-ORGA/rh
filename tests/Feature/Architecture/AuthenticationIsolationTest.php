@@ -80,6 +80,30 @@ class AuthenticationIsolationTest extends TestCase
         }
     }
 
+    public function test_authentication_public_contracts_and_data_do_not_expose_http_session_guard_or_response_types(): void
+    {
+        $extractor = new PhpReferenceExtractor;
+
+        foreach (['Contracts', 'Data'] as $directory) {
+            $path = app_path('Shared/Authentication/'.$directory);
+
+            foreach ([
+                'Illuminate\\Http',
+                'Illuminate\\Session',
+                'Illuminate\\Contracts\\Auth',
+                'Illuminate\\Auth',
+                'Symfony\\Component\\HttpFoundation',
+                'Symfony\\Component\\HttpKernel',
+            ] as $prefix) {
+                $this->assertSame(
+                    [],
+                    $extractor->referencesInDirectory($path, $prefix),
+                    "Le répertoire Authentication/{$directory} ne doit pas exposer de type {$prefix}.",
+                );
+            }
+        }
+    }
+
     public function test_identity_reader_contract_exposes_the_validated_signature(): void
     {
         $reflection = new ReflectionClass(IdentityReader::class);

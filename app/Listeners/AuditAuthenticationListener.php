@@ -89,7 +89,7 @@ final class AuditAuthenticationListener
         $this->recordLogout($event->user);
     }
 
-    private function recordLogout(Authenticatable $user): void
+    private function recordLogout(?Authenticatable $user): void
     {
         $user = $this->resolveUser($user);
 
@@ -111,7 +111,7 @@ final class AuditAuthenticationListener
         ));
     }
 
-    private function resolveUser(Authenticatable $user): ?User
+    private function resolveUser(?Authenticatable $user): ?User
     {
         return $user instanceof User ? $user : null;
     }
