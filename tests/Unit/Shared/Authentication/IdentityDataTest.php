@@ -2,24 +2,19 @@
 
 namespace Tests\Unit\Shared\Authentication;
 
-use App\Shared\Authentication\Data\AccessStateData;
+use App\Shared\Authentication\Data\IdentityData;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-class AccessStateDataTest extends TestCase
+class IdentityDataTest extends TestCase
 {
-    public function test_valid_state_exposes_identifier_and_credential_availability(): void
+    public function test_valid_identity_exposes_only_user_identifier(): void
     {
-        $state = new AccessStateData(42, true);
+        $identity = new IdentityData(42);
 
-        $this->assertSame(42, $state->userId);
-        $this->assertTrue($state->credentialsAvailable);
-
-        $unavailable = new AccessStateData(7, false);
-
-        $this->assertSame(7, $unavailable->userId);
-        $this->assertFalse($unavailable->credentialsAvailable);
+        $this->assertSame(42, $identity->userId);
+        $this->assertSame(['userId'], array_keys((array) $identity));
     }
 
     /**
@@ -38,6 +33,6 @@ class AccessStateDataTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
 
-        new AccessStateData($userId, true);
+        new IdentityData($userId);
     }
 }

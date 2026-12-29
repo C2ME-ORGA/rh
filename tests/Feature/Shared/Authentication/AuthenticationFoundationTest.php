@@ -3,9 +3,9 @@
 namespace Tests\Feature\Shared\Authentication;
 
 use App\Models\User;
-use App\Shared\Authentication\Contracts\AccessStateReader;
+use App\Shared\Authentication\Contracts\IdentityReader;
 use App\Shared\Authentication\Providers\AuthenticationServiceProvider;
-use App\Shared\Authentication\Services\LaravelAccessStateReader;
+use App\Shared\Authentication\Services\LaravelIdentityReader;
 use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
@@ -36,12 +36,12 @@ class AuthenticationFoundationTest extends TestCase
         );
     }
 
-    public function test_access_state_reader_resolves_to_a_singleton_laravel_implementation(): void
+    public function test_identity_reader_resolves_to_a_singleton_laravel_implementation(): void
     {
-        $reader = $this->app->make(AccessStateReader::class);
+        $reader = $this->app->make(IdentityReader::class);
 
-        $this->assertInstanceOf(LaravelAccessStateReader::class, $reader);
-        $this->assertSame($reader, $this->app->make(AccessStateReader::class));
+        $this->assertInstanceOf(LaravelIdentityReader::class, $reader);
+        $this->assertSame($reader, $this->app->make(IdentityReader::class));
     }
 
     public function test_laravel_web_session_guard_configuration_is_preserved(): void
@@ -52,57 +52,80 @@ class AuthenticationFoundationTest extends TestCase
         $this->assertSame(User::class, config('auth.providers.users.model'));
     }
 
-    public function test_existing_user_state_is_read_without_exposing_identity_or_secrets(): void
+    public function test_existing_identity_is_read_without_exposing_personal_data_or_secrets(): void
     {
-        $password = 'MotDePasseStateReader-8472!';
+        $password = 'MotDePasseIdentityReader-8472!';
+        $rememberToken = 'remember-token-identity-reader-8472';
         $user = User::factory()->create([
-            'email' => 'state-reader@example.test',
+            'email' => 'identity-reader@example.test',
             'password' => $password,
         ]);
 
-        $state = $this->app->make(AccessStateReader::class)->forUserId((int) $user->getKey());
+        DB::table('users')
+            ->where('id', $user->getKey())
+            ->update(['remember_token' => $rememberToken]);
 
-        $this->assertNotNull($state);
-        $this->assertSame((int) $user->getKey(), $state->userId);
-        $this->assertTrue($state->credentialsAvailable);
-        $this->assertSame(['userId', 'credentialsAvailable'], array_keys((array) $state));
+        $identity = $this->app->make(IdentityReader::class)->forUserId((int) $user->getKey());
+        $storedHash = (string) DB::table('users')
+            ->where('id', $user->getKey())
+            ->value('password');
 
-        $serialized = json_encode((array) $state, JSON_THROW_ON_ERROR);
+        $this->assertNotNull($identity);
+        $this->assertSame((int) $user->getKey(), $identity->userId);
+        $this->assertSame(['userId'], array_keys((array) $identity));
+
+        $serialized = json_encode((array) $identity, JSON_THROW_ON_ERROR);
         $this->assertStringNotContainsString($user->email, $serialized);
         $this->assertStringNotContainsString($password, $serialized);
-        $this->assertStringNotContainsString((string) $user->getAuthPassword(), $serialized);
+        $this->assertStringNotContainsString($storedHash, $serialized);
+        $this->assertStringNotContainsString($rememberToken, $serialized);
     }
 
     public function test_unknown_user_identifier_returns_null(): void
     {
         $this->assertNull(
-            $this->app->make(AccessStateReader::class)->forUserId(999999),
+            $this->app->make(IdentityReader::class)->forUserId(999999),
         );
     }
 
-    public function test_user_without_usable_password_has_no_available_credentials(): void
+    public function test_identity_reading_does_not_depend_on_password_content(): void
     {
-        $user = User::factory()->create();
+        $user = User::factory()->create([
+            'password' => 'MotDePasseInitial-8473!',
+        ]);
+
+        $reader = $this->app->make(IdentityReader::class);
+        $first = $reader->forUserId((int) $user->getKey());
 
         DB::table('users')
             ->where('id', $user->getKey())
             ->update(['password' => '']);
 
-        $state = $this->app->make(AccessStateReader::class)->forUserId((int) $user->getKey());
+        $second = $reader->forUserId((int) $user->getKey());
 
-        $this->assertNotNull($state);
-        $this->assertFalse($state->credentialsAvailable);
+        DB::table('users')
+            ->where('id', $user->getKey())
+            ->update(['password' => 'AutreContenuSansRapport-8473!']);
+
+        $third = $reader->forUserId((int) $user->getKey());
+
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+        $this->assertNotNull($third);
+        $this->assertSame((int) $user->getKey(), $first->userId);
+        $this->assertSame($first->userId, $second->userId);
+        $this->assertSame($first->userId, $third->userId);
     }
 
-    public function test_user_without_role_keeps_a_technical_access_state(): void
+    public function test_user_without_role_keeps_a_technical_identity(): void
     {
         $user = User::factory()->create();
         $this->assertNull($user->role_id);
 
-        $state = $this->app->make(AccessStateReader::class)->forUserId((int) $user->getKey());
+        $identity = $this->app->make(IdentityReader::class)->forUserId((int) $user->getKey());
 
-        $this->assertNotNull($state);
-        $this->assertTrue($state->credentialsAvailable);
+        $this->assertNotNull($identity);
+        $this->assertSame((int) $user->getKey(), $identity->userId);
     }
 
     /**
@@ -121,18 +144,18 @@ class AuthenticationFoundationTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
 
-        $this->app->make(AccessStateReader::class)->forUserId($userId);
+        $this->app->make(IdentityReader::class)->forUserId($userId);
     }
 
-    public function test_reading_access_state_emits_no_authentication_event_or_audit_record(): void
+    public function test_reading_identity_emits_no_authentication_event_or_audit_record(): void
     {
         $user = User::factory()->create();
 
         Event::fake([Login::class, Failed::class, Logout::class]);
 
-        $state = $this->app->make(AccessStateReader::class)->forUserId((int) $user->getKey());
+        $identity = $this->app->make(IdentityReader::class)->forUserId((int) $user->getKey());
 
-        $this->assertNotNull($state);
+        $this->assertNotNull($identity);
         Event::assertNotDispatched(Login::class);
         Event::assertNotDispatched(Failed::class);
         Event::assertNotDispatched(Logout::class);

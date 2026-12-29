@@ -2,10 +2,11 @@
 
 namespace Tests\Feature\Architecture;
 
-use App\Shared\Authentication\Contracts\AccessStateReader;
-use App\Shared\Authentication\Data\AccessStateData;
+use App\Shared\Authentication\Contracts\IdentityReader;
+use App\Shared\Authentication\Data\IdentityData;
 use ReflectionClass;
 use ReflectionNamedType;
+use Symfony\Component\Finder\Finder;
 use Tests\Support\Architecture\PhpReferenceExtractor;
 use Tests\TestCase;
 
@@ -79,9 +80,9 @@ class AuthenticationIsolationTest extends TestCase
         }
     }
 
-    public function test_access_state_reader_contract_exposes_the_validated_signature(): void
+    public function test_identity_reader_contract_exposes_the_validated_signature(): void
     {
-        $reflection = new ReflectionClass(AccessStateReader::class);
+        $reflection = new ReflectionClass(IdentityReader::class);
         $method = $reflection->getMethod('forUserId');
         $parameters = $method->getParameters();
         $returnType = $method->getReturnType();
@@ -93,13 +94,13 @@ class AuthenticationIsolationTest extends TestCase
         $this->assertSame('int', $parameters[0]->getType()->getName());
         $this->assertFalse($parameters[0]->getType()->allowsNull());
         $this->assertInstanceOf(ReflectionNamedType::class, $returnType);
-        $this->assertSame(AccessStateData::class, $returnType->getName());
+        $this->assertSame(IdentityData::class, $returnType->getName());
         $this->assertTrue($returnType->allowsNull());
     }
 
-    public function test_access_state_data_is_final_readonly_with_expected_properties(): void
+    public function test_identity_data_is_final_readonly_with_expected_property(): void
     {
-        $reflection = new ReflectionClass(AccessStateData::class);
+        $reflection = new ReflectionClass(IdentityData::class);
 
         $this->assertTrue($reflection->isFinal());
         $this->assertTrue($reflection->isReadOnly());
@@ -115,8 +116,29 @@ class AuthenticationIsolationTest extends TestCase
 
         $this->assertSame([
             'userId' => 'int',
-            'credentialsAvailable' => 'bool',
         ], $properties);
+    }
+
+    public function test_authentication_code_does_not_read_password_or_remember_token(): void
+    {
+        $files = Finder::create()
+            ->files()
+            ->in(app_path('Shared/Authentication'))
+            ->name('*.php');
+
+        foreach ($files as $file) {
+            $contents = file_get_contents($file->getRealPath() ?: $file->getPathname());
+
+            $this->assertIsString($contents);
+
+            foreach (['getAuthPassword', 'getRememberToken', 'remember_token', 'password'] as $forbiddenToken) {
+                $this->assertStringNotContainsString(
+                    $forbiddenToken,
+                    $contents,
+                    "Le socle Authentication ne doit pas lire {$forbiddenToken} dans {$file->getRelativePathname()}.",
+                );
+            }
+        }
     }
 
     public function test_authorization_and_audit_do_not_depend_on_authentication(): void

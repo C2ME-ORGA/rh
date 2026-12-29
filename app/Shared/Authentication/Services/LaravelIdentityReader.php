@@ -2,37 +2,30 @@
 
 namespace App\Shared\Authentication\Services;
 
-use App\Shared\Authentication\Contracts\AccessStateReader;
-use App\Shared\Authentication\Data\AccessStateData;
+use App\Shared\Authentication\Contracts\IdentityReader;
+use App\Shared\Authentication\Data\IdentityData;
 use Illuminate\Contracts\Auth\Factory as AuthFactory;
 use Illuminate\Contracts\Auth\UserProvider;
 use InvalidArgumentException;
 use LogicException;
 
-final class LaravelAccessStateReader implements AccessStateReader
+final class LaravelIdentityReader implements IdentityReader
 {
     public function __construct(
         private readonly AuthFactory $auth,
     ) {}
 
-    public function forUserId(int $userId): ?AccessStateData
+    public function forUserId(int $userId): ?IdentityData
     {
         if ($userId < 1) {
             throw new InvalidArgumentException('L’identifiant utilisateur doit être un entier positif.');
         }
 
-        $identity = $this->userProvider()->retrieveById($userId);
-
-        if ($identity === null) {
+        if ($this->userProvider()->retrieveById($userId) === null) {
             return null;
         }
 
-        $password = $identity->getAuthPassword();
-
-        return new AccessStateData(
-            userId: $userId,
-            credentialsAvailable: trim($password) !== '',
-        );
+        return new IdentityData(userId: $userId);
     }
 
     private function userProvider(): UserProvider
