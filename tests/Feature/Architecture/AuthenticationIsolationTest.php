@@ -1,0 +1,145 @@
+<?php
+
+namespace Tests\Feature\Architecture;
+
+use App\Shared\Authentication\Contracts\AccessStateReader;
+use App\Shared\Authentication\Data\AccessStateData;
+use ReflectionClass;
+use ReflectionNamedType;
+use Tests\Support\Architecture\PhpReferenceExtractor;
+use Tests\TestCase;
+
+class AuthenticationIsolationTest extends TestCase
+{
+    public function test_authentication_code_has_no_forbidden_dependencies(): void
+    {
+        $extractor = new PhpReferenceExtractor;
+        $path = app_path('Shared/Authentication');
+
+        $forbiddenPrefixes = [
+            'App\\Domains',
+            'App\\Models',
+            'Filament',
+            'Spatie\\Activitylog',
+            'Illuminate\\Database\\Eloquent',
+            'App\\Shared\\Authorization\\Services',
+            'App\\Shared\\Authorization\\Models',
+            'App\\Shared\\Authorization\\Policies',
+            'App\\Shared\\Authorization\\Filament',
+            'App\\Shared\\Authorization\\Providers',
+            'App\\Shared\\Authorization\\Support',
+            'App\\Shared\\Audit\\Services',
+            'App\\Shared\\Audit\\Models',
+            'App\\Shared\\Audit\\Database',
+            'App\\Shared\\Audit\\Policies',
+            'App\\Shared\\Audit\\Filament',
+            'App\\Shared\\Audit\\Actions',
+            'App\\Shared\\Audit\\Support',
+            'App\\Shared\\Audit\\Exceptions',
+            'App\\Shared\\Audit\\Http',
+            'App\\Shared\\Audit\\Providers',
+            'App\\Shared\\Audit\\Backup',
+            'App\\Shared\\Audit\\Alerts',
+            'App\\Shared\\Audit\\Console',
+        ];
+
+        foreach ($forbiddenPrefixes as $prefix) {
+            $references = $extractor->referencesInDirectory($path, $prefix);
+
+            $this->assertSame(
+                [],
+                $references,
+                "Authentication référence une dépendance interdite {$prefix} : ".implode(PHP_EOL, array_map(
+                    fn (array $entry): string => "{$entry['reference']} dans {$entry['file']}",
+                    $references,
+                )),
+            );
+        }
+    }
+
+    public function test_authentication_public_contracts_and_data_do_not_depend_on_eloquent_or_filament(): void
+    {
+        $extractor = new PhpReferenceExtractor;
+
+        foreach (['Contracts', 'Data'] as $directory) {
+            $path = app_path('Shared/Authentication/'.$directory);
+
+            foreach ([
+                'Illuminate\\Database\\Eloquent',
+                'App\\Models',
+                'Filament',
+                'Spatie\\Activitylog',
+            ] as $prefix) {
+                $this->assertSame(
+                    [],
+                    $extractor->referencesInDirectory($path, $prefix),
+                    "Le répertoire Authentication/{$directory} ne doit pas dépendre de {$prefix}.",
+                );
+            }
+        }
+    }
+
+    public function test_access_state_reader_contract_exposes_the_validated_signature(): void
+    {
+        $reflection = new ReflectionClass(AccessStateReader::class);
+        $method = $reflection->getMethod('forUserId');
+        $parameters = $method->getParameters();
+        $returnType = $method->getReturnType();
+
+        $this->assertTrue($reflection->isInterface());
+        $this->assertCount(1, $parameters);
+        $this->assertSame('userId', $parameters[0]->getName());
+        $this->assertInstanceOf(ReflectionNamedType::class, $parameters[0]->getType());
+        $this->assertSame('int', $parameters[0]->getType()->getName());
+        $this->assertFalse($parameters[0]->getType()->allowsNull());
+        $this->assertInstanceOf(ReflectionNamedType::class, $returnType);
+        $this->assertSame(AccessStateData::class, $returnType->getName());
+        $this->assertTrue($returnType->allowsNull());
+    }
+
+    public function test_access_state_data_is_final_readonly_with_expected_properties(): void
+    {
+        $reflection = new ReflectionClass(AccessStateData::class);
+
+        $this->assertTrue($reflection->isFinal());
+        $this->assertTrue($reflection->isReadOnly());
+
+        $properties = [];
+
+        foreach ($reflection->getProperties() as $property) {
+            $this->assertTrue($property->isReadOnly());
+            $type = $property->getType();
+            $this->assertInstanceOf(ReflectionNamedType::class, $type);
+            $properties[$property->getName()] = $type->getName();
+        }
+
+        $this->assertSame([
+            'userId' => 'int',
+            'credentialsAvailable' => 'bool',
+        ], $properties);
+    }
+
+    public function test_authorization_and_audit_do_not_depend_on_authentication(): void
+    {
+        $extractor = new PhpReferenceExtractor;
+
+        foreach ([
+            app_path('Shared/Authorization'),
+            app_path('Shared/Audit'),
+        ] as $path) {
+            $references = $extractor->referencesInDirectory(
+                $path,
+                'App\\Shared\\Authentication',
+            );
+
+            $this->assertSame(
+                [],
+                $references,
+                'Absence de dépendance circulaire avec Authentication attendue : '.implode(PHP_EOL, array_map(
+                    fn (array $entry): string => "{$entry['reference']} dans {$entry['file']}",
+                    $references,
+                )),
+            );
+        }
+    }
+}
