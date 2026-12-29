@@ -5,10 +5,12 @@ use App\Providers\DomainMigrationServiceProvider;
 use App\Providers\Filament\AdminPanelProvider;
 use App\Providers\Filament\EmployeePanelProvider;
 use App\Shared\Audit\Providers\AuditServiceProvider;
+use App\Shared\Authentication\Providers\AuthenticationServiceProvider;
 use App\Shared\Authorization\Providers\AuthorizationServiceProvider;
 
 return [
     AuditServiceProvider::class,
+    AuthenticationServiceProvider::class,
     AuthorizationServiceProvider::class,
     AppServiceProvider::class,
     AdminPanelProvider::class,
