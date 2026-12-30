@@ -13,6 +13,7 @@ use Illuminate\Auth\Events\CurrentDeviceLogout;
 use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
+use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Auth\SessionGuard;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\Auth;
@@ -75,6 +76,28 @@ final class AuditAuthenticationListener
             properties: [
                 'source' => 'web',
                 'operation' => 'login',
+            ],
+        ));
+    }
+
+    public function handlePasswordReset(PasswordReset $event): void
+    {
+        $user = $this->resolveUser($event->user);
+
+        if (! $user instanceof User) {
+            return;
+        }
+
+        $this->audit->record(new AuditEventData(
+            action: 'authentication.password_reset_succeeded',
+            actorType: AuditActorType::User,
+            actorId: $this->userId($user),
+            subjectType: User::class,
+            subjectId: $this->userId($user),
+            ipAddress: $this->ipAddress(),
+            properties: [
+                'source' => 'web',
+                'operation' => 'password_reset',
             ],
         ));
     }

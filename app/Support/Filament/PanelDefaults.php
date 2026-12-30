@@ -3,6 +3,8 @@
 namespace App\Support\Filament;
 
 use App\Support\Filament\Auth\AuditLogin;
+use App\Support\Filament\Auth\RequestPasswordReset;
+use App\Support\Filament\Auth\ResetPassword;
 use Filament\Enums\ThemeMode;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
@@ -63,6 +65,7 @@ final class PanelDefaults
             ->darkModeBrandLogo(fn (): string => asset(self::LOGO_DARK))
             ->brandLogoHeight(self::LOGO_HEIGHT)
             ->login(AuditLogin::class)
+            ->passwordReset(RequestPasswordReset::class, ResetPassword::class)
             ->renderHook(
                 PanelsRenderHook::SCRIPTS_AFTER,
                 fn (): View => view('filament.partials.scroll-regions'),
