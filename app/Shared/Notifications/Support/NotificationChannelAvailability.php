@@ -38,7 +38,7 @@ final class NotificationChannelAvailability
 
     private function isChannelAvailable(NotificationChannel $channel): bool
     {
-        if (! $this->queueIsConfigured($channel)) {
+        if (! $this->queueIsConfigured()) {
             return false;
         }
 
@@ -67,7 +67,7 @@ final class NotificationChannelAvailability
         }
     }
 
-    private function queueIsConfigured(NotificationChannel $channel): bool
+    private function queueIsConfigured(): bool
     {
         $connection = config('queue.default');
 
@@ -75,7 +75,7 @@ final class NotificationChannelAvailability
             return false;
         }
 
-        return $this->queueConnectionIsUsable($connection, $channel, []);
+        return $this->queueConnectionIsUsable($connection, []);
     }
 
     /**
@@ -83,7 +83,6 @@ final class NotificationChannelAvailability
      */
     private function queueConnectionIsUsable(
         string $name,
-        NotificationChannel $channel,
         array $visited,
     ): bool {
         if ($name === '' || in_array($name, $visited, true)) {
@@ -107,7 +106,7 @@ final class NotificationChannelAvailability
         }
 
         if ($driver === 'sync') {
-            return $channel !== NotificationChannel::Email || app()->environment('testing');
+            return app()->environment('testing');
         }
 
         if (in_array($driver, ['failover', 'roundrobin'], true)) {
@@ -122,7 +121,6 @@ final class NotificationChannelAvailability
                     ! is_string($nestedConnection)
                     || ! $this->queueConnectionIsUsable(
                         $nestedConnection,
-                        $channel,
                         [...$visited, $name],
                     )
                 ) {
@@ -134,9 +132,7 @@ final class NotificationChannelAvailability
         }
 
         if ($driver === 'database') {
-            $table = $configuration['table'] ?? null;
-
-            return is_string($table) && trim($table) !== '';
+            return $this->databaseQueueIsAvailable($configuration);
         }
 
         return in_array(
@@ -144,5 +140,41 @@ final class NotificationChannelAvailability
             ['beanstalkd', 'sqs', 'redis', 'deferred', 'background'],
             true,
         );
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $configuration
+     */
+    private function databaseQueueIsAvailable(array $configuration): bool
+    {
+        $table = $configuration['table'] ?? null;
+
+        if (! is_string($table) || trim($table) === '') {
+            return false;
+        }
+
+        $queueConnection = $configuration['connection'] ?? null;
+
+        if ($queueConnection === null || $queueConnection === '') {
+            $databaseConnection = config('database.default');
+        } elseif (is_string($queueConnection)) {
+            $databaseConnection = $queueConnection;
+        } else {
+            return false;
+        }
+
+        if (
+            ! is_string($databaseConnection)
+            || trim($databaseConnection) === ''
+            || ! is_array(config("database.connections.{$databaseConnection}"))
+        ) {
+            return false;
+        }
+
+        try {
+            return Schema::connection($databaseConnection)->hasTable($table);
+        } catch (Throwable) {
+            return false;
+        }
     }
 }

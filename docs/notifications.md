@@ -179,10 +179,10 @@ Le contenu est du texte brut destiné à être échappé au rendu. Aucun champ d
 Dans les deux canaux, la notification native `NotificationMessage` implémente `ShouldQueue` et `ShouldQueueAfterCommit`.
 
 - Les distributions passent par une notification Laravel marquée `ShouldQueue` : la mise en queue respecte la configuration existante `config/queue.php` (connexion par défaut `QUEUE_CONNECTION` et nom de queue de la connexion). Le service ne force ni nouvelle connexion Redis, ni nouveau nom de queue, ni worker dédié.
-- Les envois e-mail ne sont jamais exécutés de façon synchrone dans le processus métier hors environnement de test : une connexion `sync` est refusée pour le canal `email` en dehors de `testing`. Le canal `internal` peut utiliser une connexion `sync` si elle est explicitement configurée, la distribution restant postérieure au commit.
+- Le driver `sync` n’est accepté qu’en environnement `testing`, pour les deux canaux. Hors `testing` (production et préproduction), `sync` est refusé pour `internal` comme pour `email` afin d’éviter toute distribution synchrone dans le processus métier.
 - Laravel Notifications crée une tâche `SendQueuedNotifications` par canal demandé. Avec les canaux `internal` et `email`, deux tâches sont mises en queue.
 - En environnement de test, `QUEUE_CONNECTION=sync` et `MAIL_MAILER=array` permettent une exécution contrôlée du parcours complet sans transport réel.
-- Une configuration de queue absente, vide, `null` ou invalide rend les canaux indisponibles avant toute mise en queue.
+- Une configuration de queue absente, vide, `null` ou invalide, un driver `sync` hors tests, ou pour le driver `database` une connexion ou une table de queue absente/inaccessible, rendent les canaux indisponibles avant toute mise en queue.
 
 ### 7.1 Prérequis d’exploitation des workers
 
@@ -205,12 +205,13 @@ Le dispatch ne participe pas à la transaction métier : une erreur de notificat
 
 Avant toute acceptation, `Support\NotificationChannelAvailability` détecte les prérequis de chaque canal demandé :
 
+- **Queue commune** : configuration `queue.default` valide et utilisable. Le driver `sync` n’est autorisé qu’en environnement `testing` et est refusé hors tests pour `internal` et `email`. Pour le driver `database`, la connexion effective utilisée par Laravel (`queue.connections.<nom>.connection`, ou connexion base de données par défaut lorsqu’elle n’est pas renseignée) et la table configurée (`queue.connections.<nom>.table`) doivent exister et être accessibles sur cette connexion ; une connexion explicitement configurée absente, invalide ou inaccessible, ou une table absente, rend la queue indisponible.
 - **Canal interne** : connexion base de données configurée, table `notifications` accessible et présente, configuration de queue utilisable.
 - **Canal e-mail** : configuration de queue utilisable, `mail.default` désignant un mailer configuré avec un transport réellement livrant, adresse `mail.from.address` valide. Les transports `log` et `null` sont refusés ; `array` n’est accepté qu’en environnement `testing` ; `smtp` exige un hôte non vide et un port valide ; les chaînes `failover`/`roundrobin` sont vérifiées récursivement.
 
-Si un canal demandé est indisponible, la demande entière est refusée avant toute mise en queue avec `NotificationChannelUnavailableException`. Le message ne cite que les valeurs publiques des canaux (`internal`, `email`) et n’expose jamais les noms de transports, hôtes, identifiants ou mots de passe SMTP.
+Si un canal demandé est indisponible, la demande entière est refusée avant toute mise en queue avec `NotificationChannelUnavailableException`. Le message ne cite que les valeurs publiques des canaux (`internal`, `email`) et n’expose jamais les noms de transports, hôtes, connexions, tables, détails SQL, identifiants ou mots de passe SMTP.
 
-Le contrôle de disponibilité est un contrôle statique de configuration : il ne teste pas une connexion SMTP, Redis ou base de données en temps réel. Il distingue :
+Le contrôle de disponibilité est un contrôle préalable de configuration et d’existence : il vérifie notamment la table de queue `database` sur la connexion configurée, mais ne garantit ni la disponibilité permanente du backend de queue ou du transport, ni la réussite d’une distribution ultérieure. Il distingue :
 
 - **indisponibilité de configuration** : `NotificationChannelUnavailableException`, avant acceptation ;
 - **erreur de distribution** (échec de mise en queue ou échec ultérieur du worker) : erreur technique non présentée comme un succès de livraison. Au LOT 2, aucun mécanisme de reprise métier automatique ni de suivi persistant n’est mis en place.
@@ -253,7 +254,7 @@ Le domaine producteur reste responsable de la pertinence et de la confidentialit
 - Aucune commande d’administration de reprise.
 - Aucun centre de notifications, aucune interface Filament/Livewire de consultation, aucune préférence utilisateur.
 - Le contenu des tâches en queue reste celui du mécanisme natif Laravel ; l’exploitation doit protéger la file et les journaux selon les règles de sécurité de l’infrastructure existante.
-- Le contrôle de disponibilité ne vérifie pas la connectivité temps réel du transport ; un échec du worker SMTP est traité par les mécanismes de queue Laravel (jobs échoués), sans stratégie métier de reprise au LOT 2.
+- Le contrôle de disponibilité ne garantit pas la disponibilité permanente du backend de queue ni du transport ; un échec du worker SMTP ou de la queue est traité par les mécanismes Laravel (jobs échoués), sans stratégie métier de reprise au LOT 2.
 
 ## 13. Périmètre reporté au LOT 3
 
