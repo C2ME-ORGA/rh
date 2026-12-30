@@ -4,8 +4,8 @@ namespace Tests\Feature\Shared\Notifications;
 
 use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Exceptions\NotificationChannelUnavailableException;
+use App\Shared\Notifications\Jobs\SendNotificationDistribution;
 use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Notifications\SendQueuedNotifications;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
@@ -152,7 +152,7 @@ class NotificationChannelAvailabilityTest extends NotificationDeliveryTestCase
         ));
 
         $this->assertCount(1, $result->distributions);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 1);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
     }
 
     public function test_sync_queue_is_accepted_in_testing_for_email_channel(): void
@@ -171,7 +171,7 @@ class NotificationChannelAvailabilityTest extends NotificationDeliveryTestCase
         ));
 
         $this->assertCount(1, $result->distributions);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 1);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
     }
 
     public function test_sync_queue_is_rejected_in_production_for_internal_channel(): void
@@ -262,7 +262,7 @@ class NotificationChannelAvailabilityTest extends NotificationDeliveryTestCase
         ));
 
         $this->assertCount(2, $result->distributions);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 2);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 2);
     }
 
     public function test_database_queue_is_rejected_when_configured_table_does_not_exist(): void
@@ -388,7 +388,7 @@ class NotificationChannelAvailabilityTest extends NotificationDeliveryTestCase
         ));
 
         $this->assertCount(1, $result->distributions);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 1);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
     }
 
     public function test_failover_is_available_when_first_destination_is_available_and_second_is_unavailable(): void
@@ -413,7 +413,7 @@ class NotificationChannelAvailabilityTest extends NotificationDeliveryTestCase
         ));
 
         $this->assertCount(1, $result->distributions);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 1);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
     }
 
     public function test_failover_is_unavailable_when_all_destinations_are_unavailable(): void
@@ -470,7 +470,7 @@ class NotificationChannelAvailabilityTest extends NotificationDeliveryTestCase
         ));
 
         $this->assertCount(1, $result->distributions);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 1);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
     }
 
     public function test_failover_is_unavailable_with_a_single_unavailable_destination(): void
@@ -527,7 +527,7 @@ class NotificationChannelAvailabilityTest extends NotificationDeliveryTestCase
         ));
 
         $this->assertCount(1, $result->distributions);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 1);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
 
         config()->set('queue.connections.failover_inner.connections', [
             'missing_inner_primary',
@@ -548,7 +548,7 @@ class NotificationChannelAvailabilityTest extends NotificationDeliveryTestCase
             );
         }
 
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 1);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
     }
 
     public function test_failover_falls_back_to_the_operational_secondary_destination(): void
@@ -714,7 +714,7 @@ class NotificationChannelAvailabilityTest extends NotificationDeliveryTestCase
         ));
 
         $this->assertCount(1, $result->distributions);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 1);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
     }
 
     public function test_other_configured_queue_drivers_remain_available(): void
@@ -733,7 +733,7 @@ class NotificationChannelAvailabilityTest extends NotificationDeliveryTestCase
             $this->assertCount(1, $result->distributions, "Le driver {$queueConnection} doit rester disponible.");
         }
 
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 5);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 5);
     }
 
     public function test_null_queue_driver_is_unavailable(): void
@@ -785,7 +785,7 @@ class NotificationChannelAvailabilityTest extends NotificationDeliveryTestCase
         ));
 
         $this->assertCount(2, $result->distributions);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 2);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 2);
     }
 
     private function configureDatabaseQueueConnection(string $name, string $table): void

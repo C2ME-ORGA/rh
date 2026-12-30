@@ -8,10 +8,10 @@ use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Enums\NotificationDistributionStatus;
 use App\Shared\Notifications\Enums\NotificationRequestOutcome;
 use App\Shared\Notifications\Exceptions\NotificationIdempotencyConflictException;
+use App\Shared\Notifications\Jobs\SendNotificationDistribution;
 use App\Shared\Notifications\Support\NotificationCryptographicException;
 use App\Shared\Notifications\Support\NotificationPayloadCipher;
 use Illuminate\Database\UniqueConstraintViolationException;
-use Illuminate\Notifications\SendQueuedNotifications;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
@@ -110,7 +110,7 @@ class NotificationRegistryTest extends NotificationDeliveryTestCase
             $this->assertNull($distribution->processedAt);
         }
 
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 2);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 2);
     }
 
     public function test_identical_request_returns_existing_without_new_distribution_or_dispatch(): void
@@ -147,7 +147,7 @@ class NotificationRegistryTest extends NotificationDeliveryTestCase
 
         $this->assertDatabaseCount('notification_requests', 1);
         $this->assertDatabaseCount('notification_distributions', 2);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 2);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 2);
     }
 
     public function test_same_key_with_any_different_canonical_dimension_is_a_conflict(): void
@@ -219,7 +219,7 @@ class NotificationRegistryTest extends NotificationDeliveryTestCase
 
         $this->assertDatabaseCount('notification_requests', 5);
         $this->assertDatabaseCount('notification_distributions', 5);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 5);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 5);
     }
 
     public function test_same_key_can_be_used_by_different_producers(): void
@@ -245,7 +245,7 @@ class NotificationRegistryTest extends NotificationDeliveryTestCase
         $this->assertNotSame($employees->requestId, $contracts->requestId);
         $this->assertDatabaseCount('notification_requests', 2);
         $this->assertDatabaseCount('notification_distributions', 2);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 2);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 2);
     }
 
     public function test_existing_request_remains_verifiable_with_previous_key_then_fails_closed(): void
@@ -279,7 +279,7 @@ class NotificationRegistryTest extends NotificationDeliveryTestCase
         $this->assertSame(NotificationRequestOutcome::Existing, $existing->outcome);
         $this->assertSame($first->requestId, $existing->requestId);
         $this->assertDatabaseCount('notification_requests', 1);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 1);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
 
         config()->set([
             'app.key' => $secondKey,
@@ -301,7 +301,7 @@ class NotificationRegistryTest extends NotificationDeliveryTestCase
         }
 
         $this->assertDatabaseCount('notification_requests', 1);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 1);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
     }
 
     public function test_missing_application_key_fails_closed_without_persisting_or_exposing_key(): void
@@ -368,7 +368,7 @@ class NotificationRegistryTest extends NotificationDeliveryTestCase
         $this->assertDatabaseHas('users', ['id' => $businessUser->id]);
         $this->assertDatabaseCount('notification_requests', 1);
         $this->assertDatabaseCount('notification_distributions', 1);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 1);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
     }
 
     public function test_unique_constraint_is_enforced_by_the_database(): void
@@ -403,7 +403,7 @@ class NotificationRegistryTest extends NotificationDeliveryTestCase
         DB::commit();
 
         $this->assertSame(NotificationRequestOutcome::Existing, $existing->outcome);
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 1);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
         $this->assertDatabaseCount('notification_requests', 1);
     }
 

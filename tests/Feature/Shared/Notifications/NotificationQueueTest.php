@@ -4,9 +4,9 @@ namespace Tests\Feature\Shared\Notifications;
 
 use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Enums\NotificationDistributionStatus;
+use App\Shared\Notifications\Jobs\SendNotificationDistribution;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
-use Illuminate\Notifications\SendQueuedNotifications;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
@@ -14,15 +14,18 @@ use RuntimeException;
 
 class NotificationQueueTest extends NotificationDeliveryTestCase
 {
-    public function test_notifications_are_queued_and_transport_is_not_executed_synchronously(): void
+    public function test_notifications_are_queued_as_technical_jobs_without_sensitive_payload(): void
     {
-        $recipient = $this->createRecipient();
+        $recipient = $this->createRecipient('queue-secret-recipient@example.test');
         Queue::fake();
         Mail::fake();
 
         $result = $this->dispatch($this->request(
             userId: $recipient->id,
             channels: [NotificationChannel::Internal, NotificationChannel::Email],
+            idempotencyKey: 'queue-secret-idempotency-key',
+            title: 'Titre confidentiel en attente',
+            body: 'Contenu RH sensible en attente',
         ));
 
         $this->assertSame(2, count($result->distributions));
@@ -34,28 +37,40 @@ class NotificationQueueTest extends NotificationDeliveryTestCase
             ),
         );
 
-        Queue::assertPushedTimes(SendQueuedNotifications::class, 2);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 2);
         Mail::assertNothingSent();
         $this->assertDatabaseCount('notifications', 0);
 
-        $journeys = Queue::pushed(SendQueuedNotifications::class);
-        $this->assertCount(2, $journeys);
+        $jobs = Queue::pushed(SendNotificationDistribution::class);
+        $this->assertCount(2, $jobs);
 
-        foreach ($journeys as $job) {
-            $this->assertTrue($job->notification instanceof ShouldQueue);
-            $this->assertTrue($job->notification instanceof ShouldQueueAfterCommit);
-            $this->assertTrue($job->afterCommit);
-        }
-
-        $this->assertSame(
-            [['database'], ['mail']],
-            $journeys->map(static fn (SendQueuedNotifications $job): array => $job->channels)->all(),
+        $expectedIds = array_map(
+            static fn ($distribution): string => $distribution->distributionId,
+            $result->distributions,
         );
+        $actualIds = $jobs->map(
+            static fn (SendNotificationDistribution $job): string => $job->distributionId,
+        )->all();
+
+        $this->assertSame($expectedIds, $actualIds);
+
+        foreach ($jobs as $job) {
+            $this->assertInstanceOf(ShouldQueue::class, $job);
+            $this->assertInstanceOf(ShouldQueueAfterCommit::class, $job);
+            $this->assertTrue($job->afterCommit);
+
+            $serialized = serialize($job);
+
+            $this->assertStringNotContainsString('queue-secret-recipient@example.test', $serialized);
+            $this->assertStringNotContainsString('queue-secret-idempotency-key', $serialized);
+            $this->assertStringNotContainsString('Titre confidentiel en attente', $serialized);
+            $this->assertStringNotContainsString('Contenu RH sensible en attente', $serialized);
+        }
     }
 
-    public function test_queue_uses_the_existing_application_configuration(): void
+    public function test_queue_uses_the_existing_application_configuration_and_only_technical_ids_in_payload(): void
     {
-        $recipient = $this->createRecipient();
+        $recipient = $this->createRecipient('database-queue-secret@example.test');
 
         config()->set([
             'queue.default' => 'database',
@@ -63,23 +78,47 @@ class NotificationQueueTest extends NotificationDeliveryTestCase
             'queue.connections.database.connection' => null,
         ]);
 
-        $this->dispatch($this->request(
+        $result = $this->dispatch($this->request(
             userId: $recipient->id,
             channels: [NotificationChannel::Internal, NotificationChannel::Email],
+            idempotencyKey: 'database-queue-idempotency-secret',
+            title: 'Titre secret file de queue',
+            body: 'Corps secret file de queue',
         ));
 
         $jobs = DB::table('jobs')->orderBy('id')->get();
 
         $this->assertCount(2, $jobs);
 
-        foreach ($jobs as $job) {
-            $this->assertSame('notifications-test', $job->queue);
+        foreach ($jobs as $jobRow) {
+            $this->assertSame('notifications-test', $jobRow->queue);
+
+            $rawPayload = (string) $jobRow->payload;
+            $payload = json_decode($rawPayload, true, 512, JSON_THROW_ON_ERROR);
+
+            $this->assertSame(
+                SendNotificationDistribution::class,
+                $payload['data']['commandName'] ?? null,
+            );
+            $this->assertSame(1, $payload['maxTries'] ?? null);
+            $this->assertSame(1, $payload['maxExceptions'] ?? null);
+            $this->assertStringNotContainsString('database-queue-secret@example.test', $rawPayload);
+            $this->assertStringNotContainsString('database-queue-idempotency-secret', $rawPayload);
+            $this->assertStringNotContainsString('Titre secret file de queue', $rawPayload);
+            $this->assertStringNotContainsString('Corps secret file de queue', $rawPayload);
         }
 
-        foreach ($jobs as $job) {
-            $payload = json_decode((string) $job->payload, true, 512, JSON_THROW_ON_ERROR);
+        $expectedIds = array_map(
+            static fn ($distribution): string => $distribution->distributionId,
+            $result->distributions,
+        );
 
-            $this->assertSame(SendQueuedNotifications::class, $payload['data']['commandName'] ?? null);
+        foreach ($expectedIds as $expectedId) {
+            $this->assertDatabaseHas('notification_distributions', [
+                'id' => $expectedId,
+                'status' => NotificationDistributionStatus::Planned->value,
+                'attempt_count' => 0,
+            ]);
         }
 
         $this->assertDatabaseCount('notifications', 0);

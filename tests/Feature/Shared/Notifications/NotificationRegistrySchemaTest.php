@@ -9,6 +9,7 @@ use App\Shared\Notifications\Models\NotificationRequest;
 use App\Shared\Notifications\Support\NotificationPayloadCipher;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
@@ -26,6 +27,7 @@ class NotificationRegistrySchemaTest extends NotificationDeliveryTestCase
 
     public function test_registry_tables_and_models_expose_expected_relations_and_casts(): void
     {
+        Queue::fake();
         $recipient = $this->createRecipient();
 
         $result = $this->dispatch($this->request(
@@ -94,20 +96,25 @@ class NotificationRegistrySchemaTest extends NotificationDeliveryTestCase
     {
         $requestsMigration = require database_path('migrations/2026_12_19_000002_create_notification_requests_table.php');
         $distributionsMigration = require database_path('migrations/2026_12_19_000003_create_notification_distributions_table.php');
+        $attemptsMigration = require database_path('migrations/2026_12_19_000005_create_notification_attempts_table.php');
 
+        $attemptsMigration->down();
         $distributionsMigration->down();
         $requestsMigration->down();
 
         try {
             $this->assertFalse(Schema::hasTable('notification_requests'));
             $this->assertFalse(Schema::hasTable('notification_distributions'));
+            $this->assertFalse(Schema::hasTable('notification_attempts'));
         } finally {
             $requestsMigration->up();
             $distributionsMigration->up();
+            $attemptsMigration->up();
         }
 
         $this->assertTrue(Schema::hasTable('notification_requests'));
         $this->assertTrue(Schema::hasTable('notification_distributions'));
+        $this->assertTrue(Schema::hasTable('notification_attempts'));
     }
 
     public function test_native_backfill_migration_wrapper_encrypts_and_restores_existing_rows(): void

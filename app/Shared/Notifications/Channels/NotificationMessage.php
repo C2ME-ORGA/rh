@@ -2,44 +2,23 @@
 
 namespace App\Shared\Notifications\Channels;
 
-use App\Shared\Notifications\Data\NotificationRequestData;
-use App\Shared\Notifications\Enums\NotificationChannel;
-use Illuminate\Contracts\Queue\ShouldQueue;
-use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
+use App\Shared\Notifications\Data\NotificationContentData;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 
 /**
- * Notification Laravel native portant une demande du contrat public.
- *
- * Les noms de canaux Laravel restent confinés à cette classe interne.
+ * Notification Laravel native rendue de façon synchrone par le worker.
  */
-final class NotificationMessage extends Notification implements ShouldQueue, ShouldQueueAfterCommit
+final class NotificationMessage extends Notification
 {
     public function __construct(
-        public readonly NotificationRequestData $request,
+        public readonly string $notificationType,
+        public readonly NotificationContentData $content,
     ) {}
-
-    /**
-     * @return list<string>
-     */
-    public function via(object $notifiable): array
-    {
-        $channels = [];
-
-        foreach ($this->request->channels as $channel) {
-            $channels[] = match ($channel) {
-                NotificationChannel::Internal => 'database',
-                NotificationChannel::Email => 'mail',
-            };
-        }
-
-        return $channels;
-    }
 
     public function databaseType(object $notifiable): string
     {
-        return $this->request->notificationType;
+        return $this->notificationType;
     }
 
     /**
@@ -52,7 +31,7 @@ final class NotificationMessage extends Notification implements ShouldQueue, Sho
      */
     public function toDatabase(object $notifiable): array
     {
-        $content = $this->request->content;
+        $content = $this->content;
 
         return [
             'title' => $content->title,
@@ -64,7 +43,7 @@ final class NotificationMessage extends Notification implements ShouldQueue, Sho
 
     public function toMail(object $notifiable): MailMessage
     {
-        $content = $this->request->content;
+        $content = $this->content;
 
         $message = (new MailMessage)
             ->theme('c2me')

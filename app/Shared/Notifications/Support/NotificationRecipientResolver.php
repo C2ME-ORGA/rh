@@ -40,6 +40,14 @@ final class NotificationRecipientResolver
             );
         }
 
+        return $this->normalizeEmailAddress($rawEmail);
+    }
+
+    /**
+     * @throws NotificationRecipientUnavailableException
+     */
+    public function normalizeEmailAddress(string $rawEmail): string
+    {
         $normalized = strtolower(trim($rawEmail));
 
         if (

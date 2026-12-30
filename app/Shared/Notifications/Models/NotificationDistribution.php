@@ -5,8 +5,10 @@ namespace App\Shared\Notifications\Models;
 use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Enums\NotificationDistributionStatus;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
 
 /**
@@ -21,6 +23,7 @@ use Illuminate\Support\Carbon;
  * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  * @property-read NotificationRequest $request
+ * @property-read Collection<int, NotificationAttempt> $attempts
  */
 #[Fillable([
     'id',
@@ -61,5 +64,14 @@ final class NotificationDistribution extends Model
     public function request(): BelongsTo
     {
         return $this->belongsTo(NotificationRequest::class, 'notification_request_id');
+    }
+
+    /**
+     * @return HasMany<NotificationAttempt, $this>
+     */
+    public function attempts(): HasMany
+    {
+        return $this->hasMany(NotificationAttempt::class, 'distribution_id')
+            ->orderBy('attempt_number');
     }
 }

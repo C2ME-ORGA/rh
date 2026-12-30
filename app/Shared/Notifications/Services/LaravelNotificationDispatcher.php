@@ -2,13 +2,12 @@
 
 namespace App\Shared\Notifications\Services;
 
-use App\Models\User;
-use App\Shared\Notifications\Channels\NotificationMessage;
 use App\Shared\Notifications\Contracts\NotificationDispatcher;
 use App\Shared\Notifications\Data\NotificationRequestData;
 use App\Shared\Notifications\Data\NotificationRequestResultData;
 use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Enums\NotificationRequestOutcome;
+use App\Shared\Notifications\Jobs\SendNotificationDistribution;
 use App\Shared\Notifications\Support\NotificationChannelAvailability;
 use App\Shared\Notifications\Support\NotificationCryptographicException;
 use App\Shared\Notifications\Support\NotificationProducerValidator;
@@ -20,10 +19,9 @@ use Throwable;
 /**
  * Implémentation Laravel du contrat public de distribution.
  *
- * Le sous-lot 1 persiste la demande et ses distributions dans le registre
- * technique, garantit l'idempotence et chiffre les données sensibles. La
- * distribution native Laravel reste planifiée après commit dans cette étape
- * interne ; le traitement technique par job sera introduit au sous-lot 2.
+ * Le registre persiste la demande et ses distributions chiffrées. Chaque
+ * distribution acceptée est confiée après commit à un job technique ne
+ * transportant que son identifiant.
  */
 final class LaravelNotificationDispatcher implements NotificationDispatcher
 {
@@ -53,18 +51,19 @@ final class LaravelNotificationDispatcher implements NotificationDispatcher
         }
 
         if ($result->outcome === NotificationRequestOutcome::Accepted) {
-            $notification = new NotificationMessage($request);
-            $this->dispatchAfterCommit($recipient, $notification);
+            $this->dispatchAfterCommit($result);
         }
 
         return $result;
     }
 
-    private function dispatchAfterCommit(User $recipient, NotificationMessage $notification): void
+    private function dispatchAfterCommit(NotificationRequestResultData $result): void
     {
-        DB::afterCommit(static function () use ($recipient, $notification): void {
+        DB::afterCommit(static function () use ($result): void {
             try {
-                $recipient->notify($notification);
+                foreach ($result->distributions as $distribution) {
+                    SendNotificationDistribution::dispatch($distribution->distributionId);
+                }
             } catch (Throwable) {
                 throw new RuntimeException('La distribution de la notification a échoué.');
             }

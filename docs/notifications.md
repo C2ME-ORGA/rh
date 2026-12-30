@@ -1,6 +1,6 @@
 # Notifications — service transverse
 
-> **Périmètre RC-246 — LOT 2 et LOT 3 sous-lot 1** : distribution effective des canaux publics `internal` et `email` via Laravel Notifications, Mail et Queue, registre SQL technique persistant, chiffrement des payloads du registre et des notifications natives, et idempotence persistante. Les revendications atomiques, tentatives, reprises, réconciliation et commandes d’exploitation restent à livrer dans les sous-lots suivants du LOT 3.
+> **Périmètre RC-246 — LOT 2 et LOT 3 sous-lots 1 et 2** : distribution effective des canaux publics `internal` et `email` via Laravel Notifications, Mail et Queue, registre SQL technique persistant, chiffrement des payloads du registre et des notifications natives, idempotence persistante, revendication atomique des distributions, historique `notification_attempts` et job technique minimal. Les reprises, la classification des erreurs, la réconciliation et les commandes d’exploitation restent à livrer dans les sous-lots suivants du LOT 3.
 
 ## 1. Objet
 
@@ -13,14 +13,20 @@ Les responsabilités sont séparées ainsi :
 | `Contracts\NotificationDispatcher` | Contrat public unique ; seul point d’entrée pour les domaines |
 | `Services\LaravelNotificationDispatcher` | Implémentation Laravel et orchestration du cas d’usage |
 | `Services\NotificationRegistry` | Persistance transactionnelle du registre et résolution d’idempotence |
-| `Models\NotificationRequest`, `Models\NotificationDistribution` | Modèles Eloquent internes du registre |
+| `Models\NotificationRequest`, `Models\NotificationDistribution`, `Models\NotificationAttempt` | Modèles Eloquent internes du registre et des tentatives |
+| `Jobs\SendNotificationDistribution` | Job technique minimal portant uniquement l’identifiant de distribution |
+| `Services\NotificationDistributionClaimer` | Revendication atomique `planned → processing` et création de tentative |
+| `Services\NotificationPayloadLoader` | Rechargement et déchiffrement des payloads en mémoire dans le worker |
+| `Services\NotificationChannelExecutor` | Exécution synchrone du canal Laravel dans le worker |
+| `Services\NotificationDistributionFinalizer` | Finalisation transactionnelle tentative + distribution |
+| `Services\NotificationDistributionProcessor` | Orchestration revendication, exécution et finalisation |
 | `Models\EncryptedDatabaseNotification` | Modèle natif Laravel avec `data` chiffré au stockage |
 | `Casts\EncryptedPayloadCast` | Cast Eloquent chiffrant/déchiffrant la colonne native `data` |
 | `Support\NotificationKeyRing` | Dérivation HKDF des sous-clés HMAC et gestion du trousseau |
 | `Support\NotificationKey` | Porte les clés dérivées d’empreinte et de hash d’idempotence |
 | `Support\NotificationPayloadCipher` | Enveloppe chiffrée versionnée via le composant de chiffrement Laravel |
 | `Support\NotificationNativePayloadMigrator` | Backfill et rollback transactionnels des notifications natives |
-| `Channels\NotificationMessage` | Notification Laravel native portant la demande et ses canaux |
+| `Channels\NotificationMessage` | Notification Laravel native rendue de façon synchrone par le worker |
 | `Support\NotificationProducerValidator` | Contrôle technique des producteurs autorisés |
 | `Support\NotificationRecipientResolver` | Résolution du destinataire logique et de son adresse e-mail |
 | `Support\NotificationChannelAvailability` | Détection des prérequis de configuration des canaux |
@@ -41,7 +47,7 @@ interface NotificationDispatcher
 }
 ```
 
-Au sous-lot 1 du LOT 3, `dispatch()` :
+Au sous-lots 1 et 2 du LOT 3, `dispatch()` :
 
 1. valide le producteur ;
 2. vérifie la disponibilité de configuration de tous les canaux demandés ;
@@ -51,7 +57,7 @@ Au sous-lot 1 du LOT 3, `dispatch()` :
 6. persiste transactionnellement la demande et ses distributions dans le registre technique lorsqu’elle est nouvelle ;
 7. pour une demande identique existante, retourne `Existing` sans nouvelle écriture ni nouvelle mise en queue ;
 8. pour une clé existante avec une demande différente, lève `NotificationIdempotencyConflictException` sans modifier l’existant ;
-9. pour une nouvelle demande acceptée, planifie la notification Laravel native après commit et retourne `Accepted` décrivant les distributions persistées.
+9. pour une nouvelle demande acceptée, planifie après commit un job technique par distribution, ne transportant que l’identifiant de distribution, et retourne `Accepted` décrivant les distributions persistées.
 
 Les domaines producteurs ne manipulent jamais directement les classes Laravel Notification, Mail, les jobs internes ou les modèles du registre.
 
@@ -75,9 +81,9 @@ Les domaines producteurs ne doivent référencer que les namespaces publics `Con
 
 Le canal `internal` utilise le système natif Laravel Notifications et son stockage `notifications` :
 
-- résolution du `User` par `NotificationRecipientResolver` à partir de `NotificationRecipientData::$userId` ;
-- notification native `NotificationMessage` envoyée au modèle `User` via sa relation `Notifiable::notifications()` ;
-- canal Laravel `database` uniquement ;
+- avant acceptation, contrôle que le destinataire existe à partir de `NotificationRecipientData::$userId` ;
+- dans le worker, revendication atomique de la distribution, puis rechargement du destinataire logique depuis le registre chiffré et exécution synchrone via `NotificationMessage` et le canal Laravel `database` uniquement ;
+- notification native associée au modèle `User`, sa relation `Notifiable::notifications()` et le stockage natif ;
 - le contenu de la colonne native `data` est chiffré par `EncryptedDatabaseNotification` et `EncryptedPayloadCast` ; la lecture via `$user->notifications()` restitue un tableau déchiffré transparent.
 
 La migration native `database/migrations/2026_12_19_000001_create_notifications_table.php` crée la table `notifications` standard Laravel (`id` UUID, `type`, relation polymorphe `notifiable`, `data`, `read_at`, timestamps). Les colonnes techniques `type`, `notifiable_type`, `notifiable_id`, `read_at` restent lisibles par Laravel pour assurer la relation et l’isolation ; le titre, le corps, le libellé et l’URL d’action sont chiffrés dans `data`.
@@ -111,14 +117,14 @@ Si le `userId` ne correspond à aucun utilisateur, la distribution est refusée 
 
 Le canal `email` utilise Laravel Notifications et le canal Laravel `mail` :
 
-- l’adresse destinataire est toujours résolue depuis le modèle `User` correspondant au `userId` logique ;
+- l’adresse destinataire est résolue et validée depuis le modèle `User` lors du dispatch, puis chiffrée dans le registre ; le worker relit cette adresse normalisée du registre après vérification que l’utilisateur destinataire existe toujours ;
 - aucune adresse libre, aucun `CC`/`BCC`, aucune pièce jointe et aucun HTML arbitraire ne sont acceptés depuis le contrat ;
 - la notification native utilise `MailMessage` avec le thème e-mail C2ME existant `c2me` (`resources/views/vendor/mail/html/themes/c2me.css`) ;
 - Laravel génère automatiquement une version HTML responsive et une version texte exploitable à partir du même message Markdown natif.
 
 ### 5.1 Résolution et validation de l’adresse
 
-L’adresse est lue sur le modèle `User`, normalisée par suppression des espaces en début/fin et passage en minuscules, puis validée (`FILTER_VALIDATE_EMAIL`, longueur maximale 254 caractères, absence de caractères de contrôle ou d’espaces internes).
+L’adresse est lue sur le modèle `User` lors du dispatch, normalisée par suppression des espaces en début/fin et passage en minuscules, puis validée (`FILTER_VALIDATE_EMAIL`, longueur maximale 254 caractères, absence de caractères de contrôle ou d’espaces internes). Elle est ensuite stockée chiffrée dans `recipient_payload` et n’est déchiffrée qu’en mémoire par le worker pour l’envoi.
 
 Si l’adresse est absente, vide ou invalide, la distribution est refusée avec `NotificationRecipientUnavailableException`. Le message d’erreur est générique et ne contient jamais l’adresse, l’identifiant utilisateur ou une donnée RH.
 
@@ -189,11 +195,13 @@ Le contenu est du texte brut destiné à être échappé au rendu. Aucun champ d
 
 ## 7. Distribution asynchrone et queues
 
-Dans les deux canaux, la notification native `NotificationMessage` implémente `ShouldQueue` et `ShouldQueueAfterCommit`.
+Chaque distribution est confiée à un job technique `Jobs\SendNotificationDistribution` qui implémente `ShouldQueue` et `ShouldQueueAfterCommit`.
 
-- Les distributions passent par une notification Laravel marquée `ShouldQueue` : la mise en queue respecte la configuration existante `config/queue.php` (connexion par défaut `QUEUE_CONNECTION` et nom de queue de la connexion). Le service ne force ni nouvelle connexion Redis, ni nouveau nom de queue, ni worker dédié.
+- Le job ne transporte que `distributionId` et les métadonnées techniques strictement nécessaires au framework de queue (`afterCommit`, `tries`, `maxExceptions`, connexion/file éventuelles). Il ne sérialise ni `User`, ni DTO métier, ni destinataire, ni contenu, ni clé d’idempotence, ni payload déchiffré.
+- Un job est mis en queue par distribution acceptée. Avec les canaux `internal` et `email`, deux jobs sont mis en queue.
+- La mise en queue respecte la configuration existante `config/queue.php` (connexion par défaut `QUEUE_CONNECTION` et nom de queue de la connexion). Le service ne force ni nouvelle connexion Redis, ni nouveau nom de queue, ni worker dédié.
+- Le job est déclaré avec `#[Tries(1)]` et `#[MaxExceptions(1)]` : aucun retry automatique n’est programmé au sous-lot 2.
 - Le driver `sync` n’est accepté qu’en environnement `testing`, pour les deux canaux. Hors `testing` (production et préproduction), `sync` est refusé pour `internal` comme pour `email` afin d’éviter toute distribution synchrone dans le processus métier.
-- Laravel Notifications crée une tâche `SendQueuedNotifications` par canal demandé. Avec les canaux `internal` et `email`, deux tâches sont mises en queue.
 - En environnement de test, `QUEUE_CONNECTION=sync` et `MAIL_MAILER=array` permettent une exécution contrôlée du parcours complet sans transport réel.
 - Une configuration de queue absente, vide, `null` ou invalide, un driver `sync` hors tests, ou pour le driver `database` une connexion ou une table de queue absente/inaccessible, rendent les canaux indisponibles avant toute mise en queue.
 
@@ -209,13 +217,11 @@ La persistance du registre et la planification de la distribution native sont s�
 
 - la création de `notification_requests` et de `notification_distributions` est transactionnelle. Si le dispatch est appelé dans une transaction métier, Laravel utilise un savepoint ; un rollback métier annule la demande et ses distributions ;
 - une demande existante (`Existing`) ne écrit rien et n’enregistre aucun callback de mise en queue ;
-- une demande nouvelle (`Accepted`) programme la notification Laravel native via `DB::afterCommit()` et porte `ShouldQueueAfterCommit` ;
-- tant que la transaction métier n’est pas validée, aucune tâche n’est mise en queue, aucune notification interne n’est écrite et aucun e-mail n’est envoyé ;
+- une demande nouvelle (`Accepted`) programme après commit un job `SendNotificationDistribution` par distribution via `DB::afterCommit()` ; le job porte également `ShouldQueueAfterCommit` ;
+- tant que la transaction métier n’est pas validée, aucune tâche n’est mise en queue, aucune tentative n’est créée, aucune notification interne n’est écrite et aucun e-mail n’est envoyé ;
 - si la transaction métier est annulée, le callback après commit n’est pas exécuté ;
-- après validation, la notification est mise en queue selon la configuration existante ;
+- après validation, un job par distribution est mis en queue selon la configuration existante ;
 - si la mise en queue échoue après validation, l’opération métier déjà commitée n’est pas annulée. L’erreur est remontée sous forme d’un `RuntimeException` générique (`La distribution de la notification a échoué.`) sans exposer le contenu, les adresses ni les secrets.
-
-Dans cette étape interne du LOT 3, la distribution native utilise encore le mécanisme de queue du LOT 2. Le job technique ne portant que l’identifiant de distribution sera introduit au sous-lot 2.
 
 ## 9. Canaux indisponibles et erreurs de distribution
 
@@ -236,9 +242,9 @@ Les erreurs cryptographiques, d’idempotence non vérifiable ou de registre son
 
 - `requestId` : UUID de la demande persistée ;
 - `outcome` : `Accepted` pour une nouvelle demande, `Existing` pour une demande identique déjà persistée ;
-- `distributions` : une `NotificationDistributionData` par canal demandé, avec identifiant UUID persisté, canal public, statut persisté (`Planned` au sous-lot 1), compteur de tentatives, dates de création, dernière tentative et traitement.
+- `distributions` : une `NotificationDistributionData` par canal demandé, avec identifiant UUID persisté, canal public, statut persisté au moment du retour (`Planned` pour une nouvelle demande, état courant pour une demande existante), compteur de tentatives, dates de création, dernière tentative et traitement.
 
-Le statut `Planned` signifie que la demande a été acceptée et planifiée pour une distribution asynchrone après commit. Il ne confirme pas que le worker a traité la tâche ni que l’e-mail a été délivré au destinataire final. Les états `Processing`, `Succeeded`, `RetryPending`, `DefinitiveFailed` et `Uncertain` sont définis au contrat mais ne sont pas encore produits par les sous-lots 2 et 3.
+Le statut `Planned` signifie que la demande a été acceptée et planifiée pour une distribution asynchrone après commit. Il ne confirme pas que le worker a traité la tâche ni que l’e-mail a été délivré au destinataire final. Le sous-lot 2 produit les transitions persistées `Processing`, `Succeeded` et `RetryPending` ; `DefinitiveFailed` et `Uncertain` restent réservés aux sous-lots suivants. Avec un driver `sync` en test, le job peut s’exécuter avant le retour de `dispatch()`, tandis que l’objet de résultat conserve le statut lu lors de l’enregistrement de la demande.
 
 `NotificationRequestOutcome::Existing` et `NotificationIdempotencyConflictException` sont désormais produits par le service.
 
@@ -258,15 +264,13 @@ Le service impose les garanties structurelles suivantes :
 
 Le domaine producteur reste responsable de la pertinence et de la confidentialité du contenu métier, ainsi que de la légitimité métier du destinataire. Le service ne contrôle pas les règles métier d’autorisation et ne doit pas recevoir de données médicales, bancaires, salariales ou confidentielles dans les notifications générales.
 
-## 12. Limites actuelles du sous-lot 1
+## 12. Limites actuelles du sous-lot 2
 
-- Aucune revendication atomique, aucun historique `notification_attempts` ni exécution par job technique minimal.
-- Aucun passage réel à `Processing`, `Succeeded`, `RetryPending`, `DefinitiveFailed` ou `Uncertain`.
-- Aucune reprise automatique, aucun backoff, aucune réconciliation, aucune réclamation de revendication expirée.
+- La classification des erreurs, la reprise automatique, le backoff, l’état `Uncertain` et la réconciliation ne sont pas implémentés ; ils relèvent du sous-lot 3.
 - Aucune commande Artisan d’exploitation, aucune purge automatique.
 - Aucun centre de notifications, aucune interface Filament/Livewire de consultation, aucune préférence utilisateur.
-- Le contenu des tâches en queue reste celui du mécanisme natif Laravel dans cette étape interne transitoire ; le sous-lot 2 devra supprimer les contenus sensibles du payload de job.
-- Les tests SQLite valident la logique fonctionnelle et les contraintes, mais ne constituent pas une preuve de concurrence multi-processus MySQL/MariaDB ; ces tests sont prévus au sous-lot 5.
+- Un échec de chargement ou de déchiffrement après revendication laisse la distribution et la tentative en `Processing` ; leur récupération appartient au sous-lot 3.
+- Les tests SQLite valident la logique fonctionnelle, les transitions et les contraintes en exécution séquentielle ; ils ne constituent pas une preuve de concurrence multi-processus MySQL/MariaDB. Ces tests réels sont prévus au sous-lot 5.
 
 ## 13. Registre technique persistant
 
@@ -291,7 +295,21 @@ La migration `2026_12_19_000003_create_notification_distributions_table.php` cr�
 - `UNIQUE(notification_request_id, channel)` ;
 - index sur `status` et `created_at`.
 
-Les statuts et canaux sont stockés en `varchar` extensible et castés vers les enums applicatifs, sans `ENUM` SQL rigide. Les tables `notification_attempts` et `notification_reconciliations` seront ajoutées aux sous-lots 2 et 3.
+Les statuts et canaux sont stockés en `varchar` extensible et castés vers les enums applicatifs, sans `ENUM` SQL rigide.
+
+La migration `2026_12_19_000005_create_notification_attempts_table.php` crée `notification_attempts` :
+
+- `id` UUID clé primaire ;
+- `distribution_id` référence `notification_distributions.id` avec `ON DELETE RESTRICT` ;
+- `attempt_number` entier non signé ;
+- `status` : `processing` ou `completed` ;
+- `result` nullable : `null`, `succeeded` ou `failed` ;
+- `started_at`, `completed_at` nullable, `result_code` nullable, `result_message` nullable, timestamps ;
+- `UNIQUE(distribution_id, attempt_number)` ;
+- index sur `status` ;
+- contrainte de cohérence : `processing` implique `result = NULL`, `completed` implique `result ∈ {succeeded, failed}`.
+
+Cette contrainte est un `CHECK` SQL natif sur MySQL/MariaDB/PostgreSQL et des triggers SQLite équivalents sur la base de test en mémoire. Le sous-lot 2 n’ajoute aucun autre état de tentative. La table `notification_reconciliations` reste réservée au sous-lot 3.
 
 ## 14. Chiffrement des payloads
 
@@ -408,9 +426,45 @@ Exceptions publiques existantes :
 
 Aucune nouvelle exception publique n’est ajoutée. Les défaillances cryptographiques, de vérification d’empreinte ou de registre sont classées en interne (`NotificationCryptographicException`) puis exposées uniquement comme `RuntimeException` générique, afin de ne pas multiplier le contrat public ni confondre une indisponibilité d’infrastructure avec un conflit métier.
 
-## 18. Périmètre des sous-lots suivants
+## 18. Revendication atomique, tentatives et traitement technique
 
-- **Sous-lot 2** : revendication atomique, `notification_attempts`, job technique minimal ne sérialisant que l’identifiant de distribution, transitions de traitement.
+### 18.1 Revendication atomique
+
+`NotificationDistributionClaimer` revendique une distribution dans une transaction :
+
+1. lecture de la distribution avec `lockForUpdate()` ;
+2. si le statut n’est pas `planned`, la revendication retourne `null` sans écriture ;
+3. mise à jour conditionnelle `WHERE id = ? AND status = 'planned' AND attempt_count = ?` vers `processing`, avec incrément atomique du compteur et `last_attempt_at` ;
+4. seule une mise à jour effective à 1 ligne crée la tentative `processing / result = null` et retourne le contexte technique `NotificationDistributionClaim` ;
+5. toute erreur annule la transaction : la distribution reste dans son état antérieur et le job échoue sans succès simulé.
+
+Sur MySQL/MariaDB, `SELECT ... FOR UPDATE` sérialise les workers ; la mise à jour conditionnelle et l’unicité `(distribution_id, attempt_number)` constituent une seconde barrière. SQLite ignore `FOR UPDATE` et sérialise les écritures au niveau de la base ; les tests SQLite valident la garde conditionnelle et l’unicité en exécution séquentielle, sans démontrer une concurrence multi-processus réelle. Cette preuve est réservée au sous-lot 5 sur MySQL/MariaDB.
+
+Une distribution déjà `processing` ou dans un état terminal n’est jamais retraitée : le job retourne sans nouvelle tentative ni nouvelle exécution.
+
+### 18.2 Job et exécution du canal
+
+- `SendNotificationDistribution` ne porte que `distributionId` (et les propriétés techniques de queue) ; il est marqué `ShouldQueueAfterCommit`, `Tries(1)` et `MaxExceptions(1)`.
+- Le job appelle `NotificationDistributionProcessor::process()` :
+  - revendication atomique ;
+  - rechargement de la demande et déchiffrement des payloads en mémoire uniquement ;
+  - exécution synchrone du canal via `NotificationChannelExecutor` et `Notification::sendNow()` ;
+  - aucune nouvelle mise en queue Laravel par canal ; `NotificationMessage` n’implémente plus `ShouldQueue`.
+- Pour `email`, le worker envoie à l’adresse normalisée déchiffrée du registre après vérification que l’utilisateur existe encore ; aucune donnée déchiffrée n’est sérialisée dans un job ou une exception.
+- La revendication et l’exécution du canal sont séparées : aucune transaction de verrouillage n’est maintenue pendant le rendu ou l’envoi.
+
+### 18.3 Finalisation et échec
+
+`NotificationDistributionFinalizer` met à jour la tentative et la distribution dans une même transaction avec gardes conditionnelles :
+
+- succès : tentative `completed / succeeded`, `completed_at`, distribution `succeeded`, `processed_at` ;
+- échec du canal : tentative `completed / failed`, `completed_at`, `result_code = channel_execution_failed`, `result_message` générique assaini, distribution `retry_pending`, `processed_at` inchangé ;
+- les deux mises à jour échouent ensemble en cas de conflit ou d’erreur SQL ; une erreur de persistance n’est jamais convertie en succès ;
+- après un échec de canal persistant, le job lève une `RuntimeException` générique sans contenu sensible, avec `Tries(1)` donc sans retry automatique ;
+- aucune classification temporaire/définitive, aucun backoff, aucun `Uncertain` et aucune réconciliation ne sont introduits au sous-lot 2.
+
+## 19. Périmètre des sous-lots suivants
+
 - **Sous-lot 3** : classification des erreurs, reprises/backoff, `uncertain`, `notification_reconciliations`.
 - **Sous-lot 4** : commandes Artisan d’exploitation, autorisations et audit, purge contrôlée selon rétention configurable (12 mois par défaut, incertaines conservées jusqu’à résolution), ré-encryption opérationnelle.
 - **Sous-lot 5** : tests multi-processus MySQL/MariaDB, documentation finale, vérifications CI PHP 8.4/8.5 et audit final.

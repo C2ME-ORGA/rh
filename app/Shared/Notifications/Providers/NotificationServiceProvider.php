@@ -4,6 +4,11 @@ namespace App\Shared\Notifications\Providers;
 
 use App\Shared\Notifications\Contracts\NotificationDispatcher;
 use App\Shared\Notifications\Services\LaravelNotificationDispatcher;
+use App\Shared\Notifications\Services\NotificationChannelExecutor;
+use App\Shared\Notifications\Services\NotificationDistributionClaimer;
+use App\Shared\Notifications\Services\NotificationDistributionFinalizer;
+use App\Shared\Notifications\Services\NotificationDistributionProcessor;
+use App\Shared\Notifications\Services\NotificationPayloadLoader;
 use App\Shared\Notifications\Services\NotificationRegistry;
 use App\Shared\Notifications\Support\MailChannelInspector;
 use App\Shared\Notifications\Support\NotificationChannelAvailability;
@@ -28,6 +33,11 @@ final class NotificationServiceProvider extends ServiceProvider
         $this->app->singleton(NotificationChannelAvailability::class);
         $this->app->singleton(NotificationRecipientResolver::class);
         $this->app->singleton(NotificationRegistry::class);
+        $this->app->singleton(NotificationDistributionClaimer::class);
+        $this->app->singleton(NotificationPayloadLoader::class);
+        $this->app->singleton(NotificationChannelExecutor::class);
+        $this->app->singleton(NotificationDistributionFinalizer::class);
+        $this->app->singleton(NotificationDistributionProcessor::class);
         $this->app->singleton(NotificationDispatcher::class, LaravelNotificationDispatcher::class);
     }
 }
