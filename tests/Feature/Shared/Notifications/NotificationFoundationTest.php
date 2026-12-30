@@ -116,12 +116,14 @@ class NotificationFoundationTest extends TestCase
 
     public function test_dispatcher_never_presents_unavailable_channels_as_operational(): void
     {
+        config()->set('mail.default', 'log');
+
         try {
             $this->app->make(NotificationDispatcher::class)->dispatch($this->request(channels: [
                 NotificationChannel::Internal,
                 NotificationChannel::Email,
             ]));
-            $this->fail('Aucun canal n\'est opérationnel au LOT 1.');
+            $this->fail('Un canal non configuré ne doit pas être présenté comme opérationnel.');
         } catch (NotificationChannelUnavailableException $exception) {
             $this->assertStringContainsString('internal', $exception->getMessage());
             $this->assertStringContainsString('email', $exception->getMessage());
