@@ -11,6 +11,9 @@ use App\Support\Filament\Auth\ResetPassword;
 use App\Support\Filament\PanelAccess;
 use Database\Seeders\Authorization\AuthorizationSeeder;
 use Filament\Notifications\Notification as FilamentNotification;
+use Filament\PanelRegistry;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
@@ -18,6 +21,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password;
+use Illuminate\Support\Timebox;
 use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -232,6 +236,191 @@ class AuthenticationPasswordRecoveryTest extends TestCase
             ->assertNotified('Trop de tentatives');
 
         Notification::assertSentTimes(ResetPasswordNotification::class, 1);
+        $this->assertDatabaseCount('activity_log', 0);
+    }
+
+    /**
+     * @return array<string, array{string, string, bool, bool, SystemRole}>
+     */
+    public static function timeboxRequestScenarios(): array
+    {
+        $scenarios = [];
+
+        foreach ([
+            'administration' => [PanelAccess::ADMIN, '/admin/login', SystemRole::Management],
+            'salarié' => [PanelAccess::EMPLOYEE, '/employee/login', SystemRole::Employee],
+        ] as $name => [$panelId, $loginPath, $allowedRole]) {
+            $forbiddenRole = $allowedRole === SystemRole::Management
+                ? SystemRole::Employee
+                : SystemRole::Management;
+
+            $scenarios[$name.' — compte autorisé'] = [$panelId, $loginPath, true, true, $allowedRole];
+            $scenarios[$name.' — compte inexistant'] = [$panelId, $loginPath, false, false, $allowedRole];
+            $scenarios[$name.' — compte interdit'] = [$panelId, $loginPath, true, false, $forbiddenRole];
+        }
+
+        return $scenarios;
+    }
+
+    #[DataProvider('timeboxRequestScenarios')]
+    public function test_request_precheck_and_send_reset_link_share_the_same_timebox_window(
+        string $panelId,
+        string $loginPath,
+        bool $existing,
+        bool $allowed,
+        SystemRole $role,
+    ): void {
+        Notification::fake();
+        config()->set('auth.timebox_duration', 20_000);
+
+        $outcome = $existing ? ($allowed ? 'authorized' : 'forbidden') : 'missing';
+        $email = $panelId.'-timebox-'.$outcome.'@example.test';
+        $user = $existing ? $this->userWithRole($role, $email) : null;
+
+        $timebox = new class extends Timebox
+        {
+            public int $calls = 0;
+
+            public int $lastDuration = 0;
+
+            public bool $isActive = false;
+
+            public function call(callable $callback, int $microseconds)
+            {
+                $this->calls++;
+                $this->lastDuration = $microseconds;
+                $this->isActive = true;
+
+                try {
+                    return parent::call($callback, $microseconds);
+                } finally {
+                    $this->isActive = false;
+                }
+            }
+        };
+        $this->app->instance(Timebox::class, $timebox);
+
+        $this->activatePanel($panelId);
+
+        $expectedNotification = FilamentNotification::make()
+            ->title('Demande de réinitialisation envoyée')
+            ->body('Si un compte correspond à cette adresse e-mail, un lien de réinitialisation vous a été envoyé. Pensez à vérifier vos courriers indésirables.')
+            ->success();
+
+        $component = Livewire::test(RequestPasswordReset::class)
+            ->fillForm(['email' => $email]);
+
+        /** @var list<array{inside_timebox: bool, sql: string}> $queries */
+        $queries = [];
+        DB::listen(function (QueryExecuted $event) use (&$queries, $timebox): void {
+            if (preg_match('/"?(users|password_reset_tokens|roles|permissions|role_permissions)"?/', $event->sql) !== 1) {
+                return;
+            }
+
+            $queries[] = [
+                'inside_timebox' => $timebox->isActive,
+                'sql' => $event->sql,
+            ];
+        });
+
+        $startedAt = microtime(true);
+        $component
+            ->call('request')
+            ->assertStatus(200)
+            ->assertHasNoFormErrors()
+            ->assertNotified($expectedNotification);
+        $elapsed = microtime(true) - $startedAt;
+
+        $this->assertSame(1, $timebox->calls);
+        $this->assertSame(20_000, $timebox->lastDuration);
+        $this->assertGreaterThanOrEqual(0.015, $elapsed);
+        $this->assertNotEmpty($queries);
+
+        foreach ($queries as $query) {
+            $this->assertTrue(
+                $query['inside_timebox'],
+                'La requête doit être exécutée dans la fenêtre Timebox : '.$query['sql'],
+            );
+        }
+
+        $this->assertDatabaseCount('activity_log', 0);
+
+        if ($allowed) {
+            $this->assertNotNull($user);
+            $this->assertDatabaseCount('password_reset_tokens', 1);
+            Notification::assertSentTo($user, ResetPasswordNotification::class);
+        } else {
+            $this->assertDatabaseCount('password_reset_tokens', 0);
+            Notification::assertNothingSent();
+        }
+    }
+
+    public function test_request_treats_token_unique_collision_as_uniform_response_without_sending_email(): void
+    {
+        Notification::fake();
+
+        $user = $this->userWithRole(SystemRole::Management, 'collision-recovery@example.test');
+
+        $this->activatePanel(PanelAccess::ADMIN);
+        DB::unprepared(<<<'SQL'
+            CREATE TRIGGER simulate_reset_token_collision
+            BEFORE INSERT ON password_reset_tokens
+            BEGIN
+                SELECT RAISE(ABORT, 'UNIQUE constraint failed: password_reset_tokens.email');
+            END;
+        SQL);
+
+        try {
+            Livewire::test(RequestPasswordReset::class)
+                ->fillForm(['email' => $user->email])
+                ->call('request')
+                ->assertHasNoFormErrors()
+                ->assertNotified(
+                    FilamentNotification::make()
+                        ->title('Demande de réinitialisation envoyée')
+                        ->body('Si un compte correspond à cette adresse e-mail, un lien de réinitialisation vous a été envoyé. Pensez à vérifier vos courriers indésirables.')
+                        ->success(),
+                );
+        } finally {
+            DB::unprepared('DROP TRIGGER IF EXISTS simulate_reset_token_collision');
+        }
+
+        Notification::assertNothingSent();
+        $this->assertDatabaseCount('password_reset_tokens', 0);
+        $this->assertDatabaseCount('activity_log', 0);
+    }
+
+    public function test_request_propagates_non_collision_database_errors_without_uniform_success(): void
+    {
+        Notification::fake();
+
+        $user = $this->userWithRole(SystemRole::Management, 'database-error-recovery@example.test');
+
+        $this->activatePanel(PanelAccess::ADMIN);
+        DB::unprepared(<<<'SQL'
+            CREATE TRIGGER simulate_reset_token_database_error
+            BEFORE INSERT ON password_reset_tokens
+            BEGIN
+                SELECT RAISE(ABORT, 'simulated database failure');
+            END;
+        SQL);
+
+        $caught = null;
+
+        try {
+            Livewire::test(RequestPasswordReset::class)
+                ->fillForm(['email' => $user->email])
+                ->call('request');
+        } catch (QueryException $exception) {
+            $caught = $exception;
+        } finally {
+            DB::unprepared('DROP TRIGGER IF EXISTS simulate_reset_token_database_error');
+        }
+
+        $this->assertInstanceOf(QueryException::class, $caught);
+        $this->assertStringNotContainsString('UNIQUE constraint failed', $caught->getMessage());
+        Notification::assertNothingSent();
+        $this->assertDatabaseCount('password_reset_tokens', 0);
         $this->assertDatabaseCount('activity_log', 0);
     }
 
@@ -567,6 +756,8 @@ class AuthenticationPasswordRecoveryTest extends TestCase
         $this->assertTrue(Hash::check('AncienMotDePasse-5110!', $fresh->password));
         $this->assertDatabaseMissing('password_reset_tokens', ['email' => $user->email]);
         $this->assertDatabaseCount('activity_log', 0);
+        $this->assertFalse($fresh->canAccessPanel(app(PanelRegistry::class)->get(PanelAccess::ADMIN)));
+        $this->assertTrue($fresh->canAccessPanel(app(PanelRegistry::class)->get(PanelAccess::EMPLOYEE)));
 
         $this->resetSessionState();
 
@@ -586,6 +777,8 @@ class AuthenticationPasswordRecoveryTest extends TestCase
         $this->assertNotNull($fresh);
         $this->assertSame($roleIdBefore, $fresh->role_id);
         $this->assertTrue(Hash::check('NouveauMotDePasse-5111!', $fresh->password));
+        $this->assertFalse($fresh->canAccessPanel(app(PanelRegistry::class)->get(PanelAccess::ADMIN)));
+        $this->assertTrue($fresh->canAccessPanel(app(PanelRegistry::class)->get(PanelAccess::EMPLOYEE)));
     }
 
     /**

@@ -35,10 +35,11 @@ final class RequestPasswordReset extends BaseRequestPasswordReset
         $data = $this->form->getState();
         $broker = Password::broker(Filament::getAuthPasswordBroker());
         $credentials = $this->getCredentialsFromFormData($data);
-        $user = ($broker instanceof PasswordBroker) ? $broker->getUser($credentials) : null;
-        $canAccessPanel = (! ($user instanceof FilamentUser)) || $user->canAccessPanel(Filament::getCurrentOrDefaultPanel());
 
-        app(Timebox::class)->call(function () use ($broker, $credentials, $canAccessPanel): void {
+        app(Timebox::class)->call(function () use ($broker, $credentials): void {
+            $user = ($broker instanceof PasswordBroker) ? $broker->getUser($credentials) : null;
+            $canAccessPanel = (! ($user instanceof FilamentUser)) || $user->canAccessPanel(Filament::getCurrentOrDefaultPanel());
+
             if (! $canAccessPanel) {
                 return;
             }
