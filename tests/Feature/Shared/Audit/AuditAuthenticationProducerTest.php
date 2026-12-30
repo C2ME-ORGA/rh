@@ -6,6 +6,7 @@ use App\Listeners\AuditAuthenticationListener;
 use App\Models\User;
 use App\Shared\Audit\Contracts\AuditLogger;
 use App\Shared\Audit\Data\AuditEventData;
+use App\Shared\Audit\Support\AuditContext;
 use App\Shared\Authorization\Enums\SystemRole;
 use App\Shared\Authorization\Models\Role;
 use App\Support\Filament\Auth\AuditLogin;
@@ -14,7 +15,10 @@ use Database\Seeders\Authorization\AuthorizationSeeder;
 use Filament\Auth\Pages\Login as BaseLogin;
 use Filament\Facades\Filament;
 use Illuminate\Auth\Events\CurrentDeviceLogout;
+use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Login;
+use Illuminate\Auth\Events\Logout;
+use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Auth\SessionGuard;
 use Illuminate\Cookie\CookieJar;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -207,6 +211,36 @@ class AuditAuthenticationProducerTest extends TestCase
 
         $this->assertDatabaseCount('activity_log', 0);
         $this->assertAuthenticatedAs($employee);
+    }
+
+    public function test_all_authentication_events_use_the_available_correlation_id(): void
+    {
+        $correlationId = (string) Str::uuid();
+        $user = $this->userWithRole(SystemRole::Management, 'correlation-auth@example.test');
+
+        $this->app->make(AuditContext::class)->runWith($correlationId, function () use ($user): void {
+            event(new Login('web', $user, false));
+            event(new Failed('web', null, []));
+            event(new Logout('web', $user));
+            event(new PasswordReset($user));
+        });
+
+        $rows = DB::table('activity_log')->orderBy('id')->get();
+
+        $this->assertSame(
+            [
+                'authentication.login_succeeded',
+                'authentication.login_failed',
+                'authentication.logout',
+                'authentication.password_reset_succeeded',
+            ],
+            $rows->pluck('description')->all(),
+        );
+
+        foreach ($rows as $row) {
+            $this->assertSame($correlationId, $row->correlation_id);
+            $this->assertTrue(Str::isUuid((string) $row->event_uuid));
+        }
     }
 
     public function test_explicit_logout_records_one_event_with_user_actor(): void
