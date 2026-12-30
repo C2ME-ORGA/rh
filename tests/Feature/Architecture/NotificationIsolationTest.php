@@ -2,10 +2,13 @@
 
 namespace Tests\Feature\Architecture;
 
+use App\Shared\Notifications\Channels\NotificationMessage;
 use App\Shared\Notifications\Contracts\NotificationDispatcher;
 use App\Shared\Notifications\Data\NotificationRequestData;
 use App\Shared\Notifications\Data\NotificationRequestResultData;
 use App\Shared\Notifications\Enums\NotificationChannel;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
 use ReflectionClass;
 use ReflectionNamedType;
 use Symfony\Component\Finder\Finder;
@@ -41,6 +44,7 @@ class NotificationIsolationTest extends TestCase
             'App\\Shared\\Notifications\\Providers',
             'App\\Shared\\Notifications\\Jobs',
             'App\\Shared\\Notifications\\Models',
+            'App\\Shared\\Notifications\\Channels',
         ];
 
         foreach ($this->publicDirectories() as $path) {
@@ -185,6 +189,80 @@ class NotificationIsolationTest extends TestCase
             [],
             $internalReferences,
             'Les domaines ne doivent référencer que les namespaces publics de Notifications.',
+        );
+    }
+
+    public function test_business_domains_do_not_depend_on_laravel_mail_notifications_or_internal_classes(): void
+    {
+        $extractor = new PhpReferenceExtractor;
+
+        foreach ([
+            'Illuminate\\Mail',
+            'Illuminate\\Notifications',
+            'Symfony\\Component\\Mailer',
+            'Symfony\\Component\\Mime',
+            'App\\Shared\\Notifications\\Channels',
+            'App\\Shared\\Notifications\\Services',
+            'App\\Shared\\Notifications\\Support',
+            'App\\Shared\\Notifications\\Providers',
+        ] as $forbiddenPrefix) {
+            $references = $extractor->referencesInDirectory(
+                app_path('Domains'),
+                $forbiddenPrefix,
+            );
+
+            $this->assertSame(
+                [],
+                $references,
+                "Les domaines ne doivent pas dépendre directement de {$forbiddenPrefix}.",
+            );
+        }
+    }
+
+    public function test_no_shared_service_depends_on_notifications_implementation_or_creates_a_cycle(): void
+    {
+        $extractor = new PhpReferenceExtractor;
+
+        foreach ([
+            app_path('Shared/Audit'),
+            app_path('Shared/Authentication'),
+            app_path('Shared/Authorization'),
+        ] as $path) {
+            $this->assertSame(
+                [],
+                $extractor->referencesInDirectory($path, 'App\\Shared\\Notifications'),
+                "Aucun couplage entrant vers Notifications n'est attendu dans {$path}.",
+            );
+        }
+
+        foreach ([
+            'App\\Domains',
+            'App\\Shared\\Audit',
+            'App\\Shared\\Authentication',
+            'App\\Shared\\Authorization',
+        ] as $forbiddenPrefix) {
+            $this->assertSame(
+                [],
+                $extractor->referencesInDirectory(
+                    app_path('Shared/Notifications'),
+                    $forbiddenPrefix,
+                ),
+                "Notifications ne doit pas dépendre de {$forbiddenPrefix}.",
+            );
+        }
+    }
+
+    public function test_laravel_notification_implementation_is_queued_after_commit(): void
+    {
+        $reflection = new ReflectionClass(NotificationMessage::class);
+
+        $this->assertContains(
+            ShouldQueue::class,
+            $reflection->getInterfaceNames(),
+        );
+        $this->assertContains(
+            ShouldQueueAfterCommit::class,
+            $reflection->getInterfaceNames(),
         );
     }
 
