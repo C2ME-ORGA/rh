@@ -6,6 +6,7 @@ use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Enums\NotificationDistributionStatus;
 use App\Shared\Notifications\Models\NotificationDistribution;
 use App\Shared\Notifications\Services\NotificationDistributionClaimer;
+use App\Shared\Notifications\Services\NotificationRetryPolicy;
 use App\Shared\Notifications\Support\NotificationAttemptStatus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
@@ -71,8 +72,9 @@ class NotificationDistributionClaimTest extends NotificationDeliveryTestCase
         Queue::fake();
         $distributionId = $this->plannedDistributionId();
 
-        $firstWorker = new NotificationDistributionClaimer;
-        $secondWorker = new NotificationDistributionClaimer;
+        $retryPolicy = $this->app->make(NotificationRetryPolicy::class);
+        $firstWorker = new NotificationDistributionClaimer($retryPolicy);
+        $secondWorker = new NotificationDistributionClaimer($retryPolicy);
 
         $firstClaim = $firstWorker->claim($distributionId);
         $secondClaim = $secondWorker->claim($distributionId);

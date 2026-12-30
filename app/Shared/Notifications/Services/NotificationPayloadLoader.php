@@ -5,12 +5,18 @@ namespace App\Shared\Notifications\Services;
 use App\Shared\Notifications\Data\NotificationContentData;
 use App\Shared\Notifications\Data\NotificationRecipientData;
 use App\Shared\Notifications\Enums\NotificationChannel;
+use App\Shared\Notifications\Exceptions\InvalidNotificationRequestException;
+use App\Shared\Notifications\Exceptions\NotificationRecipientUnavailableException;
 use App\Shared\Notifications\Models\NotificationRequest;
+use App\Shared\Notifications\Support\NotificationCryptographicException;
 use App\Shared\Notifications\Support\NotificationDecryptedPayload;
 use App\Shared\Notifications\Support\NotificationDistributionClaim;
 use App\Shared\Notifications\Support\NotificationPayloadCipher;
+use App\Shared\Notifications\Support\NotificationProcessingException;
 use App\Shared\Notifications\Support\NotificationRecipientResolver;
-use RuntimeException;
+use Illuminate\Database\DeadlockException;
+use Illuminate\Database\LostConnectionException;
+use Illuminate\Database\QueryException;
 use Throwable;
 
 /**
@@ -27,19 +33,31 @@ final class NotificationPayloadLoader
     {
         try {
             $request = NotificationRequest::query()->find($claim->notificationRequestId);
+        } catch (DeadlockException|LostConnectionException|QueryException) {
+            throw NotificationProcessingException::registryUnavailable();
+        } catch (Throwable) {
+            throw NotificationProcessingException::registryUnavailable();
+        }
 
-            if (! $request instanceof NotificationRequest) {
-                throw new RuntimeException('Registre de notification introuvable.');
-            }
+        if (! $request instanceof NotificationRequest) {
+            throw NotificationProcessingException::payloadInvalid();
+        }
 
+        try {
             $recipientPayload = $this->cipher->decrypt($request->recipient_payload);
             $contentPayload = $this->cipher->decrypt($request->content_payload);
+        } catch (NotificationCryptographicException) {
+            throw NotificationProcessingException::payloadDecryptionFailed();
+        } catch (Throwable) {
+            throw NotificationProcessingException::payloadDecryptionFailed();
+        }
 
+        try {
             $recipientType = $recipientPayload['type'] ?? null;
             $userId = $recipientPayload['id'] ?? null;
 
             if ($recipientType !== 'user' || ! is_int($userId) || $userId < 1) {
-                throw new RuntimeException('Destinataire chiffré invalide.');
+                throw NotificationProcessingException::payloadInvalid();
             }
 
             $recipient = new NotificationRecipientData($userId);
@@ -49,7 +67,7 @@ final class NotificationPayloadLoader
                 $rawEmail = $recipientPayload['email'] ?? null;
 
                 if (! is_string($rawEmail)) {
-                    throw new RuntimeException('Adresse e-mail chiffrée absente.');
+                    throw NotificationProcessingException::payloadInvalid();
                 }
 
                 $recipientEmail = $this->recipientResolver->normalizeEmailAddress($rawEmail);
@@ -61,7 +79,7 @@ final class NotificationPayloadLoader
                 || ! array_key_exists('action_label', $contentPayload)
                 || ! array_key_exists('action_url', $contentPayload)
             ) {
-                throw new RuntimeException('Contenu chiffré incomplet.');
+                throw NotificationProcessingException::payloadInvalid();
             }
 
             $title = $contentPayload['title'];
@@ -75,7 +93,7 @@ final class NotificationPayloadLoader
                 || ($actionLabel !== null && ! is_string($actionLabel))
                 || ($actionUrl !== null && ! is_string($actionUrl))
             ) {
-                throw new RuntimeException('Contenu chiffré invalide.');
+                throw NotificationProcessingException::payloadInvalid();
             }
 
             $content = new NotificationContentData(
@@ -91,8 +109,12 @@ final class NotificationPayloadLoader
                 content: $content,
                 recipientEmail: $recipientEmail,
             );
+        } catch (NotificationProcessingException|NotificationRecipientUnavailableException $exception) {
+            throw $exception;
+        } catch (InvalidNotificationRequestException) {
+            throw NotificationProcessingException::payloadInvalid();
         } catch (Throwable) {
-            throw new RuntimeException('Le traitement de la notification est indisponible.');
+            throw NotificationProcessingException::payloadInvalid();
         }
     }
 }

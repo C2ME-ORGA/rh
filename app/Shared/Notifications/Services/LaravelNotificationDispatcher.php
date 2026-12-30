@@ -7,7 +7,6 @@ use App\Shared\Notifications\Data\NotificationRequestData;
 use App\Shared\Notifications\Data\NotificationRequestResultData;
 use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Enums\NotificationRequestOutcome;
-use App\Shared\Notifications\Jobs\SendNotificationDistribution;
 use App\Shared\Notifications\Support\NotificationChannelAvailability;
 use App\Shared\Notifications\Support\NotificationCryptographicException;
 use App\Shared\Notifications\Support\NotificationProducerValidator;
@@ -30,6 +29,7 @@ final class LaravelNotificationDispatcher implements NotificationDispatcher
         private readonly NotificationChannelAvailability $channelAvailability,
         private readonly NotificationRecipientResolver $recipientResolver,
         private readonly NotificationRegistry $registry,
+        private readonly NotificationDistributionScheduler $scheduler,
     ) {}
 
     public function dispatch(NotificationRequestData $request): NotificationRequestResultData
@@ -59,10 +59,10 @@ final class LaravelNotificationDispatcher implements NotificationDispatcher
 
     private function dispatchAfterCommit(NotificationRequestResultData $result): void
     {
-        DB::afterCommit(static function () use ($result): void {
+        DB::afterCommit(function () use ($result): void {
             try {
                 foreach ($result->distributions as $distribution) {
-                    SendNotificationDistribution::dispatch($distribution->distributionId);
+                    $this->scheduler->schedulePlanned($distribution->distributionId);
                 }
             } catch (Throwable) {
                 throw new RuntimeException('La distribution de la notification a échoué.');

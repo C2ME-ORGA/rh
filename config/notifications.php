@@ -26,4 +26,22 @@ return [
         'documents',
     ],
 
+    'retry' => [
+        'max_attempts' => 8,
+        'base_delay_seconds' => 60,
+        'multiplier' => 2,
+        'max_delay_seconds' => 3600,
+        'jitter_ratio' => 0.25,
+        'max_age_seconds' => 86400,
+    ],
+
+    'reconciliation' => [
+        'stale_after_seconds' => 600,
+        'batch_size' => 100,
+    ],
+
+    'dispatch' => [
+        'reservation_seconds' => 900,
+    ],
+
 ];

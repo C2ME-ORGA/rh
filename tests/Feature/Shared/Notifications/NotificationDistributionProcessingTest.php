@@ -8,8 +8,8 @@ use App\Shared\Notifications\Enums\NotificationRequestOutcome;
 use App\Shared\Notifications\Jobs\SendNotificationDistribution;
 use App\Shared\Notifications\Models\NotificationAttempt;
 use App\Shared\Notifications\Models\NotificationDistribution;
-use App\Shared\Notifications\Services\NotificationDistributionFinalizer;
 use App\Shared\Notifications\Support\NotificationAttemptResult;
+use App\Shared\Notifications\Support\NotificationFailureCategory;
 use App\Shared\Notifications\Support\NotificationAttemptStatus;
 use Illuminate\Notifications\Events\NotificationSent;
 use Illuminate\Support\Facades\Event;
@@ -65,7 +65,7 @@ class NotificationDistributionProcessingTest extends NotificationDeliveryTestCas
         $this->assertSame('Contenu distribué', $notification->data['body']);
     }
 
-    public function test_channel_failure_completes_failed_attempt_and_moves_distribution_to_retry_pending_without_retry(): void
+    public function test_channel_failure_after_execution_marks_uncertain_without_automatic_retry(): void
     {
         $recipient = $this->createRecipient('failure-processing@example.test');
         Queue::fake();
@@ -85,34 +85,27 @@ class NotificationDistributionProcessingTest extends NotificationDeliveryTestCas
 
         Schema::drop('notifications');
 
-        try {
-            $this->app->call([$job, 'handle']);
-            $this->fail('Un échec du canal doit être signalé sans être masqué.');
-        } catch (\RuntimeException $exception) {
-            $this->assertSame(
-                'L’exécution de la distribution de notification a échoué.',
-                $exception->getMessage(),
-            );
-            $this->assertStringNotContainsString('Titre secret échec', $exception->getMessage());
-            $this->assertStringNotContainsString('Corps secret échec', $exception->getMessage());
-            $this->assertStringNotContainsString('failure-processing@example.test', $exception->getMessage());
-        }
+        $this->app->call([$job, 'handle']);
 
         $distribution = NotificationDistribution::query()->findOrFail($distributionId);
         $attempt = NotificationAttempt::query()->where('distribution_id', $distributionId)->firstOrFail();
 
-        $this->assertSame(NotificationDistributionStatus::RetryPending, $distribution->status);
+        $this->assertSame(NotificationDistributionStatus::Uncertain, $distribution->status);
         $this->assertSame(1, $distribution->attempt_count);
         $this->assertNotNull($distribution->last_attempt_at);
         $this->assertNull($distribution->processed_at);
+        $this->assertNull($distribution->next_attempt_at);
 
         $this->assertSame(NotificationAttemptStatus::Completed, $attempt->status);
-        $this->assertSame(NotificationAttemptResult::Failed, $attempt->result);
+        $this->assertSame(NotificationAttemptResult::Uncertain, $attempt->result);
+        $this->assertSame(NotificationFailureCategory::Uncertain, $attempt->failure_category);
+        $this->assertNotNull($attempt->execution_started_at);
         $this->assertNotNull($attempt->completed_at);
-        $this->assertSame(NotificationDistributionFinalizer::FAILURE_CODE, $attempt->result_code);
-        $this->assertSame(NotificationDistributionFinalizer::FAILURE_MESSAGE, $attempt->result_message);
+        $this->assertSame('persistence_failure', $attempt->result_code);
+        $this->assertSame('Le stockage de la notification est indisponible.', $attempt->result_message);
         $this->assertStringNotContainsString('Titre secret échec', (string) $attempt->result_message);
         $this->assertStringNotContainsString('Corps secret échec', (string) $attempt->result_message);
+        $this->assertStringNotContainsString('failure-processing@example.test', (string) $attempt->result_message);
 
         Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
 
@@ -127,7 +120,7 @@ class NotificationDistributionProcessingTest extends NotificationDeliveryTestCas
 
         $this->assertDatabaseCount('notification_attempts', 1);
         $this->assertSame(
-            NotificationDistributionStatus::RetryPending,
+            NotificationDistributionStatus::Uncertain,
             NotificationDistribution::query()->findOrFail($distributionId)->status,
         );
         Queue::assertPushedTimes(SendNotificationDistribution::class, 1);

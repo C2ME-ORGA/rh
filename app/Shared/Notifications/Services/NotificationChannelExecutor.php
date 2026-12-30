@@ -7,7 +7,9 @@ use App\Shared\Notifications\Channels\NotificationMessage;
 use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Support\NotificationDecryptedPayload;
 use App\Shared\Notifications\Support\NotificationDistributionClaim;
+use App\Shared\Notifications\Support\NotificationExecutionResult;
 use App\Shared\Notifications\Support\NotificationRecipientResolver;
+use App\Shared\Notifications\Support\NotificationTransportTrace;
 use Illuminate\Notifications\AnonymousNotifiable;
 use Illuminate\Support\Facades\Notification;
 use RuntimeException;
@@ -24,20 +26,28 @@ final class NotificationChannelExecutor
     public function execute(
         NotificationDistributionClaim $claim,
         NotificationDecryptedPayload $payload,
-    ): void {
+    ): NotificationExecutionResult {
         $recipient = $this->recipientResolver->resolveUser($payload->recipient);
+        $trace = new NotificationTransportTrace;
         $notification = new NotificationMessage(
             notificationType: $payload->notificationType,
             content: $payload->content,
+            distributionId: $claim->distributionId,
+            attemptId: $claim->attemptId,
+            claimToken: $claim->claimToken,
+            attemptNumber: $claim->attemptNumber,
+            transportTrace: $trace,
         );
 
         if ($claim->channel === NotificationChannel::Email) {
             $this->sendEmail($payload, $notification);
 
-            return;
+            return new NotificationExecutionResult($trace->providerReference());
         }
 
         $this->sendInternal($recipient, $notification);
+
+        return new NotificationExecutionResult($claim->attemptId);
     }
 
     private function sendInternal(User $recipient, NotificationMessage $notification): void
