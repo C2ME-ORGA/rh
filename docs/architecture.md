@@ -2,7 +2,7 @@
 
 Documentation de référence de l'architecture modulaire de RH C2ME. Pour installer et exploiter le projet, voir [`README.md`](../README.md). Pour les règles de développement, voir [`AGENTS.md`](../AGENTS.md).
 
-> **État général** : le socle Laravel et les mécanismes d'architecture sont opérationnels et testés. **Aucune fonctionnalité métier n'est implémentée** : les dix domaines sont des squelettes de répertoires et de providers vides. La présence d'un domaine ou d'un répertoire ne signifie pas que son métier est fonctionnel.
+> **État général** : le socle Laravel, les mécanismes d'architecture et les services partagés `Authentication`, `Authorization` et `Audit` sont opérationnels et testés. Le domaine `Employees` porte des fonctionnalités métier documentées dans [`docs/employees.md`](employees.md) ; les neuf autres domaines restent des squelettes de répertoires et de providers vides. La présence d'un domaine ou d'un répertoire ne signifie pas que tout son métier est fonctionnel.
 
 ## 1. Vision architecturale
 
@@ -10,7 +10,7 @@ RH C2ME est un **monolithe modulaire** :
 
 - une seule application Laravel 13 (`laravel/framework` 13.48.0), un seul déploiement, une seule base MySQL/MariaDB commune ;
 - dix **domaines métier** autonomes sous `app/Domains/`, chacun propriétaire de ses données et de sa logique ;
-- un espace de **services partagés** prévu sous `app/Shared/`, sans dépendance vers les domaines ;
+- un espace de **services partagés** sous `app/Shared/`, sans dépendance vers les domaines ;
 - des échanges inter-domaines uniquement par **contrats publics** (`Contracts`), **DTO** (`Data`) et **événements métier** (`Events`) ;
 - des **contrôles d'architecture automatisés** qui encodent la carte des dépendances autorisées, l'isolation de `Shared`, les conventions de contrats et de DTO, et l'absence de cycles.
 
@@ -22,7 +22,7 @@ Les domaines validés sont :
 
 | Domaine | Responsabilité attendue (libellé générique) | Dépendances autorisées | État actuel |
 |---|---|---|---|
-| `Employees` | Collaborateurs | aucune | Squelette (provider vide + `.gitkeep`) |
+| `Employees` | Collaborateurs | aucune | Implémenté (voir [`docs/employees.md`](employees.md)) |
 | `Contracts` | Contrats | `Employees`, `SocialRules` | Squelette |
 | `SocialRules` | Règles sociales | aucune | Squelette |
 | `Planning` | Planification | `Employees`, `Leave`, `Sites` | Squelette |
@@ -33,9 +33,9 @@ Les domaines validés sont :
 | `PayrollPreparation` | Préparation de la paie | `Contracts`, `SocialRules`, `TimeTracking`, `Leave`, `Travel` | Squelette |
 | `Documents` | Documents | `Employees` | Squelette |
 
-**Précision importante** : aucun cahier des charges fonctionnel détaillé par domaine n'est présent dans le dépôt à ce jour. Les libellés de responsabilité ci-dessus sont volontairement génériques et dérivés des noms validés ; ils ne constituent pas une spécification métier ni une description de fonctionnalités existantes. Les responsabilités précises devront être définies par les tickets métier.
+**Précision importante** : les responsabilités détaillées de chaque domaine sont définies par les tickets métier et leurs documentations dédiées ; les libellés génériques ci-dessus ne constituent pas une spécification fonctionnelle complète.
 
-Tous les domaines contiennent aujourd'hui exactement les mêmes éléments : les répertoires vides `Actions/`, `Models/`, `Policies/` et `Services/` (chacun avec un `.gitkeep`) et un provider vide `Providers/<Domaine>ServiceProvider.php`. Aucun répertoire `Contracts/`, `Data/`, `Events/`, `Listeners/`, `Filament/` ou `Database/Migrations/` n'existe encore dans les domaines.
+Le domaine `Employees` contient les composants métier livrés et documentés dans [`docs/employees.md`](employees.md) (actions, DTO, events, modèles internes, policies, services, Filament, migrations). Les neuf autres domaines conservent la structure minimale : répertoires vides `Actions/`, `Models/`, `Policies/` et `Services/` (chacun avec un `.gitkeep`) et provider `Providers/<Domaine>ServiceProvider.php` vide.
 
 ## 3. Graphe des dépendances autorisées
 
@@ -92,6 +92,8 @@ Le graphe représente les dépendances **autorisées**. Les domaines réels n'on
 
 ### État actuel
 
+`app/Domains/Employees/` utilise les sous-répertoires métier `Actions/`, `Data/`, `Database/Migrations/`, `Enums/`, `Events/`, `Exceptions/`, `Filament/`, `Models/`, `Policies/`, `Providers/` et `Services/`. Les neuf autres domaines conservent la structure minimale squelettique :
+
 ```text
 app/Domains/<Domaine>/
 ├── Actions/
@@ -106,23 +108,21 @@ app/Domains/<Domaine>/
     └── .gitkeep
 ```
 
-### Emplacements prévus par les conventions
-
-Ces emplacements ne sont **pas encore créés** dans les domaines réels ; ils relèvent des conventions validées pour les futurs développements :
+### Emplacements conventionnels
 
 | Emplacement | Rôle conventionnel | État |
 |---|---|---|
-| `Actions/` | Actions métier du domaine | Répertoire vide créé |
-| `Services/` | Implémentations de services métier internes | Répertoire vide créé |
-| `Models/` | Modèles Eloquent du domaine et tables associées | Répertoire vide créé |
-| `Policies/` | Policies d'autorisation du domaine | Répertoire vide créé |
-| `Providers/` | Provider du domaine, découvert automatiquement | Provider vide créé |
-| `Contracts/` | Interfaces publiques `*Query` et `*Service` | Non créé |
-| `Data/` | DTO immuables `*Data` | Non créé |
-| `Events/` | Événements métier immuables | Non créé |
-| `Listeners/` | Listeners consommateurs découverts nativement | Non créé |
-| `Filament/{Resources,Pages,Widgets}/` | Composants Filament du domaine découverts automatiquement | Non créé |
-| `Database/Migrations/` | Migrations propres au domaine découvertes automatiquement | Non créé |
+| `Actions/` | Actions métier du domaine | Utilisé par `Employees` ; vide ailleurs |
+| `Services/` | Implémentations de services métier internes | Utilisé par `Employees` ; vide ailleurs |
+| `Models/` | Modèles Eloquent du domaine et tables associées | Utilisé par `Employees` ; vide ailleurs |
+| `Policies/` | Policies d'autorisation du domaine | Utilisé par `Employees` ; vide ailleurs |
+| `Providers/` | Provider du domaine, découvert automatiquement | Présent dans les dix domaines |
+| `Contracts/` | Interfaces publiques `*Query` et `*Service` | Non créé dans les domaines |
+| `Data/` | DTO immuables `*Data` | Utilisé par `Employees` |
+| `Events/` | Événements métier immuables | Utilisé par `Employees` |
+| `Listeners/` | Listeners consommateurs découverts nativement | Non créé dans les domaines ; listener transverse dans `app/Listeners` |
+| `Filament/{Resources,Pages,Widgets}/` | Composants Filament du domaine découverts automatiquement | Utilisé par `Employees` |
+| `Database/Migrations/` | Migrations propres au domaine découvertes automatiquement | Utilisé par `Employees` |
 
 ## 5. Autoload Composer
 
@@ -152,22 +152,22 @@ Les classes de domaine doivent respecter strictement PSR-4 : `App\Domains\<Domai
 
 ### 6.2 Découverte des composants Filament par domaine
 
-- **Emplacements** : `app/Providers/Filament/AdminPanelProvider.php` et `app/Support/Filament/DomainComponentDiscovery.php`.
-- **Fonctionnement** : `AdminPanelProvider::panel()` configure le panneau Filament (identifiant `admin`, chemin `/admin`, login, Dashboard et widgets globaux `AccountWidget`/`FilamentInfoWidget`, middlewares), puis retourne `app(DomainComponentDiscovery::class)->discover($panel)`. `DomainComponentDiscovery::discover(Panel $panel, ?string $domainsPath = null, string $namespacePrefix = 'App\\Domains')` parcourt les répertoires de domaines et, pour chaque type `Resources`, `Pages`, `Widgets` :
+- **Emplacements** : `app/Providers/Filament/AdminPanelProvider.php`, `app/Providers/Filament/EmployeePanelProvider.php` et `app/Support/Filament/DomainComponentDiscovery.php`.
+- **Fonctionnement** : `AdminPanelProvider::panel()` configure le panneau Administration (`admin`, `/admin`, `PanelDefaults`, Dashboard, widgets et resources explicites, puis `DomainComponentDiscovery::discover($panel)`). `EmployeePanelProvider::panel()` configure le panneau Salarié (`employee`, `/employee`) avec `PanelDefaults` et des pages/widgets explicites, sans découverte automatique des composants Filament de domaine. `DomainComponentDiscovery::discover(Panel $panel, ?string $domainsPath = null, string $namespacePrefix = 'App\\Domains')` parcourt les répertoires de domaines et, pour chaque type `Resources`, `Pages`, `Widgets` :
   - vérifie l'existence du répertoire `<Domaine>/Filament/<Type>` (sinon l'ignore) ;
   - normalise et déduplique les chemins ;
   - ignore un répertoire déjà enregistré dans le panneau ;
   - appelle `discoverResources()`, `discoverPages()` ou `discoverWidgets()` avec `in: <répertoire>` et `for: App\Domains\<Domaine>\Filament\<Type>`.
-- **Conventions** : composants de domaine rangés dans `<Domaine>/Filament/{Resources,Pages,Widgets}` avec le namespace `App\Domains\<Domaine>\Filament\<Type>`. Les découvertes se font **sans wildcard** et uniquement sur des répertoires existants. Les composants globaux du panneau restent déclarés dans `AdminPanelProvider`.
-- **Limites** : seuls ces trois types de répertoires sont découverts ; aucun domaine ne possède encore de répertoire `Filament/`. Les paramètres `domainsPath` et `namespacePrefix` servent aussi aux fixtures de test.
-- **Vérification** : `php artisan test --filter=DomainComponentDiscoveryTest`.
+- **Conventions** : composants de domaine rangés dans `<Domaine>/Filament/{Resources,Pages,Widgets}` avec le namespace `App\Domains\<Domaine>\Filament\<Type>`. Les découvertes se font **sans wildcard** et uniquement sur des répertoires existants. Les composants globaux du panneau restent déclarés dans les providers de panneau.
+- **Limites** : seuls ces trois types de répertoires sont découverts et uniquement dans le panneau Administration ; les pages du portail Salarié comme `EmployeeProfile` restent déclarées explicitement dans `EmployeePanelProvider`. Les paramètres `domainsPath` et `namespacePrefix` servent aussi aux fixtures de test.
+- **Vérification** : `php artisan test --filter=DomainComponentDiscoveryTest` et `FilamentPanelAccessTest`.
 
 ### 6.3 Découverte des migrations par domaine
 
 - **Emplacements** : `app/Support/Migrations/DomainMigrationDiscovery.php`, `app/Providers/DomainMigrationServiceProvider.php` (enregistré dans `bootstrap/providers.php`).
 - **Fonctionnement** : `DomainMigrationDiscovery::paths(string $domainsPath)` parcourt les répertoires de domaines et retourne les chemins réels des répertoires existants `<Domaine>/Database/Migrations`, normalisés, dédupliqués et triés (`sort` avec `SORT_STRING`). `DomainMigrationServiceProvider::register()` transmet ces chemins à `$this->loadMigrationsFrom($paths)` lorsqu'ils ne sont pas vides.
 - **Conventions** : migrations propres à un domaine dans `<Domaine>/Database/Migrations` ; les migrations centrales restent dans `database/migrations/` et demeurent chargées normalement par Laravel. La liste des domaines n'est pas codée en dur dans la découverte.
-- **Limites** : aucun domaine ne possède actuellement de répertoire `Database/Migrations` ; le provider n'ajoute donc aucun chemin de domaine. Les trois migrations centrales présentes sont `0001_01_01_000000_create_users_table`, `0001_01_01_000001_create_cache_table` et `0001_01_01_000002_create_jobs_table`.
+- **Limites** : à ce jour seul `Employees` possède un répertoire `Database/Migrations` découvert par ce mécanisme ; les migrations centrales `database/migrations/` restent chargées par Laravel (utilisateurs, cache, jobs, `activity_log`, tables Authorization et colonne `users.role_id`).
 - **Vérification** : `php artisan test --filter=DomainMigration` (couvre `DomainMigrationDiscoveryTest` et `DomainMigrationServiceProviderTest`). Les tests d'exécution utilisent exclusivement une connexion SQLite `:memory:` isolée et des répertoires de fixtures (`tests/Fixtures/MigrationDomains`).
 
 ### 6.4 Découverte native des listeners
@@ -175,8 +175,9 @@ Les classes de domaine doivent respecter strictement PSR-4 : `App\Domains\<Domai
 - **Emplacement** : `bootstrap/app.php`.
 - **Fonctionnement** : la configuration `->withEvents(discover: [app_path('Listeners'), str_replace('\\', '/', app_path('Domains')).'/*/Listeners'])` utilise la découverte native Laravel (`Illuminate\Foundation\Events\DiscoverEvents`) sur `app/Listeners` et sur chaque répertoire `Listeners` des domaines. Aucun provider d'événements applicatif dédié n'est défini.
 - **Conventions** : les listeners consommateurs vivent dans le domaine consommateur, sous `Listeners/`, et réagissent aux événements métier publiés ; les événements métier doivent être immuables et implémenter `Illuminate\Contracts\Events\ShouldDispatchAfterCommit` (la fixture de référence `SampleDomainEvent` est `final readonly`).
-- **Limites** : ni `app/Listeners` ni `app/Domains/*/Listeners` n'existent encore dans les domaines réels ; la découverte et le comportement transactionnel sont vérifiés via `tests/Fixtures/Architecture/{Events,Listeners}`. Le listener de fixture expose une méthode `handle(SampleDomainEvent $event)`.
-- **Vérification** : `php artisan test --filter=EventDiscoveryTest`. Les tests vérifient les chemins configurés, la découverte d'un listener de fixture, son enregistrement unique, l'immuabilité de l'événement, et le fait qu'un événement est traité après un commit SQLite et pas après un rollback.
+- **État actuel** : `app/Listeners/AuditAuthenticationListener.php` est découvert nativement et journalise les événements d’authentification via les contrats publics Audit. Aucun domaine ne possède encore de répertoire `Listeners/`.
+- **Limites** : le comportement de découverte et de traitement après commit est vérifié via `tests/Fixtures/Architecture/{Events,Listeners}`. Le listener de fixture expose une méthode `handle(SampleDomainEvent $event)`.
+- **Vérification** : `php artisan test --filter=EventDiscoveryTest` et les tests Audit/Authentication. Les tests vérifient les chemins configurés, la découverte d'un listener de fixture, son enregistrement unique, l'immuabilité de l'événement, et le fait qu'un événement est traité après un commit SQLite et pas après un rollback.
 
 ## 7. Communication inter-domaines
 
@@ -184,11 +185,11 @@ Les classes de domaine doivent respecter strictement PSR-4 : `App\Domains\<Domai
 
 | Élément | Convention | État réel |
 |---|---|---|
-| Consultation | Interface publique `Contracts/*Query` | Aucun contrat réel ; fixtures uniquement |
-| Opérations métier | Interface publique `Contracts/*Service` | Aucun contrat réel ; fixtures uniquement |
-| DTO | Classe `Data/*Data`, `final readonly` | Aucun DTO réel ; fixtures uniquement |
-| Événements | `Events/*` immuables, `ShouldDispatchAfterCommit` | Aucun événement réel ; fixture uniquement |
-| Listeners | `Listeners/*` dans le domaine consommateur | Aucun listener réel ; fixture uniquement |
+| Consultation | Interface publique `Contracts/*Query` | Contrats partagés publics dans `app/Shared/*/Contracts` ; aucun contrat de domaine |
+| Opérations métier | Interface publique `Contracts/*Service` | Contrats partagés publics (`AuditLogger`, `AuditTransactionManager`, `AuthorizationService`, `PermissionRegistrar`) ; aucun contrat de domaine |
+| DTO | Classe `Data/*Data`, `final readonly` | DTO réels dans `app/Shared/{Audit,Authentication,Authorization}/Data` et `Employees/Data` |
+| Événements | `Events/*` immuables, `ShouldDispatchAfterCommit` | Événements réels dans `Employees/Events` |
+| Listeners | `Listeners/*` dans le domaine consommateur | Listener transverse `app/Listeners/AuditAuthenticationListener.php` ; aucun listener de domaine |
 
 Précisions :
 
@@ -200,9 +201,9 @@ Précisions :
 
 ### Limites de l'état actuel
 
-- Aucun répertoire `Contracts/`, `Data/`, `Events/` ou `Listeners/` n'existe dans les domaines réels : il n'y a donc aucune classe métier à vérifier.
-- Les tests prouvent les conventions sur des fixtures (`tests/Fixtures/Architecture/SampleDomain`, `Events`, `Listeners`, `Violations`). Les tests `ContractsConventionTest` et `DtoConventionTest` parcourent aussi les répertoires réels `Contracts/` et `Data/` s'ils existent, mais ils n'en trouvent aucun aujourd'hui.
-- Il n'existe pas encore de test scannant automatiquement des classes `Events/*` réelles : seule la fixture d'événement est contrôlée par réflexion. Les futurs développements devront respecter la convention et ajouter les tests adaptés.
+- Le domaine `Employees` possède des DTO et événements réels ; aucun répertoire `Contracts/` ou `Listeners/` n'existe dans les domaines.
+- Les tests prouvent les conventions sur des fixtures (`tests/Fixtures/Architecture/SampleDomain`, `Events`, `Listeners`, `Violations`) et contrôlent aussi les répertoires réels `Contracts/` et `Data/` lorsqu'ils existent (`ContractsConventionTest`, `DtoConventionTest`).
+- Il n'existe pas encore de test scannant automatiquement toutes les classes `Events/*` réelles : les événements `Employees` sont couverts par leurs tests fonctionnels et la fixture de référence par réflexion. Les futurs développements devront respecter la convention et ajouter les tests adaptés.
 
 ## 8. Propriété des données
 
@@ -213,7 +214,7 @@ Précisions :
 - **Les contraintes SQL entre domaines ne sont pas imposées à ce stade** (pas de clés étrangères inter-domaines exigées).
 - Les migrations sont organisées par domaine ; le mécanisme de découverte ne modifie pas le fonctionnement des migrations centrales.
 
-**État actuel des données** : seules les tables issues des migrations centrales Laravel existent (`users`, `password_reset_tokens`, `sessions`, `cache`, `cache_locks`, `jobs`, `job_batches`, `failed_jobs`). `App\Models\User` est le modèle Laravel par défaut utilisé par l'authentification Filament ; ce n'est pas un modèle de domaine. Aucune table, migration ou modèle métier de domaine n'existe. Aucune migration n'a été exécutée sur MySQL pendant les missions d'architecture ou de documentation.
+**État actuel des données** : les migrations centrales Laravel créent les tables techniques (`users`, `password_reset_tokens`, `sessions`, `cache`, `cache_locks`, `jobs`, `job_batches`, `failed_jobs`) ainsi que `activity_log` (Audit), `roles`, `permissions`, `role_permissions` et `users.role_id` (Authorization). Le domaine `Employees` porte ses propres migrations et tables (`employees`, `employee_bank_details`, `employee_number_sequences`). `App\Models\User` reste le modèle Laravel d'authentification, partagé avec Authorization et Audit ; ce n'est pas un modèle de domaine. Aucune migration n'a été exécutée sur MySQL ou MariaDB pendant les missions d'architecture/documentation décrites ici.
 
 **Environnements** : Laravel Herd est l'environnement local officiel. En développement, MySQL 8.4 et Redis sont fournis par les conteneurs existants hors dépôt ; les tests utilisent SQLite en mémoire et MariaDB est la cible de production. Mailpit n'est pas configuré et `.env.example` conserve `MAIL_MAILER=log`.
 
@@ -238,66 +239,60 @@ La configuration `config/filesystems.php` définit trois disques :
 
 ### Filament
 
-- Panneau unique `admin` configuré dans `app/Providers/Filament/AdminPanelProvider.php` : identifiant `admin`, chemin `/admin`, panneau par défaut, page de connexion, couleur primaire ambre.
-- Composants globaux configurés manuellement : page `Dashboard`, widgets `AccountWidget` et `FilamentInfoWidget`.
-- Middlewares : pile Filament standard (`DisableBladeIconComponents`, `EncryptCookies`, `AddQueuedCookiesToResponse`, `StartSession`, `ShareErrorsFromSession`, `PreventRequestForgery`, `AuthenticateSession`, `SubstituteBindings`, `DispatchServingFilamentEvent`) et middleware d'authentification `Authenticate`.
-- Les composants Filament de domaine futurs suivent l'arborescence `<Domaine>/Filament/{Resources,Pages,Widgets}` et sont découverts par `DomainComponentDiscovery` (section 6.2). Aucun composant de domaine ni répertoire `Filament/` de domaine n'existe à ce jour.
+- Deux panneaux Filament sont configurés : Administration (`admin`, `/admin`) dans `app/Providers/Filament/AdminPanelProvider.php` et Salarié (`employee`, `/employee`) dans `app/Providers/Filament/EmployeePanelProvider.php`.
+- Les deux panneaux partagent `App\Support\Filament\PanelDefaults` : thème C2ME, pile de middlewares standard (`DisableBladeIconComponents`, `EncryptCookies`, `AddQueuedCookiesToResponse`, `StartSession`, `ShareErrorsFromSession`, `PreventRequestForgery`, `AuthenticateSession`, `SubstituteBindings`, `DispatchServingFilamentEvent`), middleware d'authentification `Authenticate`, page de connexion `AuditLogin` et pages de récupération de mot de passe partagées.
+- Le panneau Administration enregistre explicitement les resources Authorization et Audit, puis découvre les composants `Filament/{Resources,Pages,Widgets}` des domaines via `DomainComponentDiscovery` (section 6.2). Le panneau Salarié déclare explicitement ses pages et widgets (dont `EmployeeProfile`).
+- L'accès aux panneaux repose sur `User::canAccessPanel()`, `PanelAccess` et le contrat public `AuthorizationService::hasRole()`. L'isolation des panneaux, le thème et les resources sont détaillés dans [`docs/filament.md`](filament.md), [`docs/authorization.md`](authorization.md), [`docs/audit.md`](audit.md) et [`docs/authentication.md`](authentication.md).
 
 ### Livewire
 
-- `livewire/livewire` 4.4.13 est installé (Filament s'appuie sur Livewire).
-- Le projet ne définit actuellement **aucun composant Livewire applicatif**, aucun répertoire dédié (`app/Livewire`, `resources/views/livewire`, etc.) ni mécanisme de découverte Livewire propre.
-- Hors providers, classes de support techniques, configuration et routes fournies par le socle, les fichiers applicatifs globaux se limitent à `app/Http/Controllers/Controller.php` (classe de base vide), la route `/` qui retourne la vue `resources/views/welcome.blade.php`, et `app/Models/User.php`.
-- Aucune convention d'organisation des composants Livewire personnalisés n'est validée à ce jour ; toute organisation future devra être décidée et documentée dans un ticket dédié, sans être inventée ici.
+- `livewire/livewire` 4.4 est installé (Filament s'appuie sur Livewire).
+- Les pages et composants applicatifs Filament/Auth sont des composants Livewire fournis par Filament ou étendus dans `app/Support/Filament` ; le projet ne définit pas de répertoire `app/Livewire` ni de mécanisme de découverte Livewire propre.
+- Aucune convention d'organisation de composants Livewire personnalisés hors Filament n'est validée à ce jour ; toute organisation future devra être décidée et documentée dans un ticket dédié.
 
 ## 10. Services partagés
 
-Architecture cible prévue sous `app/Shared/` :
+Services partagés présents sous `app/Shared/` :
 
-| Service partagé | État |
-|---|---|
-| `Authentication` | Non implémenté |
-| `Authorization` | Non implémenté |
-| `Audit` | Non implémenté |
-| `Storage` | Non implémenté |
-| `Notifications` | Non implémenté |
-| `Support` | Non implémenté |
+| Service partagé | État | Documentation |
+|---|---|---|
+| `Authentication` | Implémenté (RC-245) : contrat public minimal `IdentityReader`/`IdentityData`, identité technique en lecture seule, intégration des sessions et de la récupération de mot de passe natives Laravel/Filament | [`docs/authentication.md`](authentication.md) |
+| `Authorization` | Implémenté (RC-243) : rôles, permissions, registre, synchronisation, `AuthorizationService`, Gate, Policies, administration Filament et audits d’attribution | [`docs/authorization.md`](authorization.md) |
+| `Audit` | Implémenté (RC-244) : `AuditLogger`, `AuditEventData`, journal `activity_log` immuable, transactions, alertes, sauvegarde/restauration, consultation Filament et producteurs métier | [`docs/audit.md`](audit.md), [`docs/audit-backup.md`](audit-backup.md) |
+| `Storage` | Non implémenté | — |
+| `Notifications` | Non implémenté | — |
+| `Support` | Non implémenté | — |
 
-**État actuel** : `app/Shared` ne contient qu'un répertoire `Tests` vide, aucun fichier et aucun code de production. Le mapping PSR-4 `App\Shared\` existe dans `composer.json`.
+**État actuel** : `app/Shared` contient les trois services `Audit`, `Authentication` et `Authorization`, enregistrés dans `bootstrap/providers.php` ; le mapping PSR-4 `App\Shared\` existe dans `composer.json`. Les services partagés peuvent consommer les contrats publics des autres services partagés sans jamais référencer `App\Domains\*` ; `Authentication` n'a aucune dépendance vers `Audit` ou `Authorization` et ces derniers ne dépendent pas d'`Authentication`, ce qui exclut tout cycle impliquant Authentication. Les échanges préexistants `Audit` ↔ `Authorization` passent exclusivement par leurs contrats/enums publics (`AuthorizationService`/`SystemRole` pour les policies et notifications Audit, contrats Audit pour les producteurs Authorization) et restent hors du périmètre de modification RC-245.
 
-Règle impérative : `Shared` ne doit référencer aucun domaine (`App\Domains\*`). Les classes techniques `App\Support\Filament\DomainComponentDiscovery` et `App\Support\Migrations\DomainMigrationDiscovery` sont des utilitaires d'infrastructure dans `app/Support`, distincts des services partagés à venir dans `app/Shared`.
+Règle impérative : `Shared` ne doit référencer aucun domaine (`App\Domains\*`). Les classes techniques `App\Support\Filament\DomainComponentDiscovery`, `App\Support\Migrations\DomainMigrationDiscovery` et les pages Filament d'orchestration `app/Support/Filament/Auth` sont distinctes des services partagés de `app/Shared` ; elles ne contiennent aucune règle métier ni règle de permissions.
 
 ## 11. Tests et garde-fous d'architecture
 
 ### Configuration
 
-- `phpunit.xml` définit deux suites : `Unit` (`tests/Unit`) et `Feature` (`tests/Feature`).
-- Variables forcées : `APP_ENV=testing`, `APP_MAINTENANCE_DRIVER=file`, `BCRYPT_ROUNDS=4`, `BROADCAST_CONNECTION=null`, `CACHE_STORE=array`, `DB_CONNECTION=sqlite`, `DB_DATABASE=:memory:`, `DB_URL` vide, `MAIL_MAILER=array`, `QUEUE_CONNECTION=sync`, `SESSION_DRIVER=array`.
+- `phpunit.xml` définit deux suites : `Unit` (`tests/Unit`) et `Feature` (`tests/Feature`) exécutées avec Pest 5 sur SQLite `:memory:`.
+- Variables forcées : `APP_ENV=testing`, `APP_MAINTENANCE_DRIVER=file`, `BCRYPT_ROUNDS=4`, `BROADCAST_CONNECTION=null`, `CACHE_STORE=array`, `DB_CONNECTION=sqlite`, `DB_DATABASE=:memory:`, `DB_URL` vide, `MAIL_MAILER=array`, `QUEUE_CONNECTION=sync`, `SESSION_DRIVER=array`, `AUDIT_ALERT_DEDUP_STORE=array`, `AUDIT_ALERT_MAILER=array`.
 - `tests/TestCase.php` étend `Illuminate\Foundation\Testing\TestCase`.
-- Tests vérifiés localement et lors de l'installation sur clone neuf : **58 tests, 242 assertions**, sans échec (SQLite `:memory:`).
-- **Laravel Pint** (`laravel/pint` 1.33.0, preset Laravel par défaut) passe sur l'ensemble du projet : `vendor/bin/pint --test` retourne le code 0 (**80 fichiers validés** lors de l'installation sur clone neuf) ; les deux fichiers précédemment signalés (`app/Providers/AppServiceProvider.php`, `tests/Feature/DomainProvidersTest.php`) sont corrigés.
+- Contrôles locaux/CI : `composer test` / `php artisan test --do-not-cache-result`, `vendor/bin/pint --test`, `composer analyse` (PHPStan/Larastan), `composer validate --no-check-publish`, `npm run build`, `git diff --check`. Les nombres de tests et fichiers évoluent : ne pas les figer dans cette documentation.
 
 ### Intégration continue (GitHub Actions)
 
-- **Workflow** : `.github/workflows/ci.yml` (nom `CI`), job unique `quality` sur `ubuntu-latest`, permissions `contents: read`.
-- **Déclencheurs** : `push` sur `main` et `pull_request` ciblant `main` (aucun déclenchement planifié ou manuel).
+- **Workflow** : `.github/workflows/ci.yml` (nom `CI`), job `quality` sur `ubuntu-latest` avec matrice **PHP 8.4 et PHP 8.5**, permissions `contents: read`.
+- **Déclencheurs** : `push` et `pull_request` vers `develop`, `main` et `production`.
 - **Étapes exécutées** :
   1. checkout du dépôt ;
-  2. installation de **PHP 8.4** avec les extensions `mbstring`, `xml`, `curl`, `zip`, `intl`, `bcmath`, `pdo_sqlite` et `sqlite3` ;
+  2. installation de PHP 8.4/8.5 avec les extensions `mbstring`, `xml`, `curl`, `zip`, `intl`, `bcmath`, `pdo_sqlite` et `sqlite3` ;
   3. vérification des versions PHP et Composer ;
   4. `composer install --no-interaction --prefer-dist --no-progress` depuis `composer.lock` ;
-  5. `composer validate --no-check-publish` ;
-  6. installation de **Node.js 24** avec cache npm ;
-  7. `npm ci` depuis `package-lock.json` ;
-  8. `npm run build` (compilation Vite) ;
-  9. `vendor/bin/pint --test` ;
-  10. `php artisan test --do-not-cache-result` sur SQLite `:memory:`.
-- **Variables et services** : le workflow ne fournit qu'une clé `APP_KEY` factice réservée à la CI (aucun secret réel) ; `phpunit.xml` force SQLite `:memory:`, cache `array`, queue `sync`, session `array` et mail `array`. Aucun service MySQL, Redis ou Docker n'est démarré.
-- **Résultat CI** : la CI GitHub Actions a été exécutée avec succès sur le commit `600a4b1fdd1618f44bb6ee06f5652ada74345449` (`600a4b1`, `ci: ajouter le workflow GitHub Actions`).
-
-### Validation de l'installation sur clone neuf
-
-Une installation complète via `composer setup` a été réalisée avec succès depuis un clone GitHub neuf, sous Laravel Herd, avec PHP 8.5.13, Composer 2.11.4 et Node 24.22.2 : 142 packages Composer, 87 packages npm, compilation Vite réussie, initialisation Laravel réussie, **58 tests réussis (242 assertions)** et **80 fichiers validés par Pint**. Cette validation ne couvre ni les migrations MySQL, ni le fonctionnement réel de Redis, ni le déploiement.
+  5. copie de `.env.example` vers `.env` et génération d'une clé applicative de test ;
+  6. `composer validate --no-check-publish` ;
+  7. installation de **Node.js 24** avec cache npm, `npm ci`, puis `npm run build` ;
+  8. `vendor/bin/pint --test` ;
+  9. `composer analyse` (PHPStan/Larastan) ;
+  10. `composer test` sur SQLite `:memory:`.
+- **Variables et services** : le workflow ne fournit aucun secret réel ; `phpunit.xml` force SQLite `:memory:`, cache `array`, queue `sync`, session `array`, mail `array` et stockage de déduplication Audit `array`. Aucun service MySQL, Redis ou Docker n'est démarré.
+- **Déploiement** : la CI ne réalise aucun déploiement ; le déploiement staging est porté par `.github/workflows/deploy-staging.yml` (voir [`docs/deployment-staging.md`](deployment-staging.md)), sans déploiement production automatisé.
 
 ### Support d'architecture
 
@@ -334,22 +329,21 @@ Une installation complète via `composer setup` a été réalisée avec succès 
 ### Limites des contrôles
 
 - L'analyse des dépendances est **statique** (tokens PHP) : elle ne voit ni les noms de classes construits dynamiquement, ni les chaînes, ni la réflexion, ni les résolutions par le conteneur, ni les accès SQL directs.
-- Les tests de conventions `Contracts` et `Data` ne s'appliquent qu'aux répertoires présents ; ils sont actuellement exercés uniquement par les fixtures.
-- L'immuabilité et `ShouldDispatchAfterCommit` sont vérifiés sur la fixture d'événement ; aucun mécanisme ne scanne encore les événements réels d'un domaine.
-- `SharedIsolationTest` vérifie les références de `app/Shared` vers `App\Domains` ; il n'existe aucun code de production dans `app/Shared`.
-- Les tests et la CI ne valident ni MySQL, ni Redis, ni MariaDB, ni le comportement HTTP réel d'une application déployée.
-- **PHPStan et Larastan ne sont pas installés ni configurés** : l'analyse statique avancée reste à réaliser ; sa mise en place relève du périmètre RC-15 / RC-35 et ne doit pas être anticipée. Laravel Pint est un outil de formatage et de style, **et non un outil d'analyse statique**.
-- **La CI ne teste ni MySQL, ni Redis, ni MariaDB** : elle s'exécute sur SQLite en mémoire. **La CI ne réalise aucun déploiement** (staging ou production) ; le déploiement staging est porté par `.github/workflows/deploy-staging.yml` (voir [`docs/deployment-staging.md`](deployment-staging.md)), sans déploiement production.
+- Les tests de conventions `Contracts` et `Data` s'appliquent aux répertoires présents et aux fixtures ; les contrôles d'isolation spécifiques (`AuditIsolationTest`, `AuthenticationIsolationTest`, `AuthenticationPasswordRecoveryArchitectureTest`, `AuthorizationWriteProtectionTest`, `BootstrapTechnicalAdminIsolationTest`) complètent la règle générale `SharedIsolationTest`.
+- L'immuabilité et `ShouldDispatchAfterCommit` sont vérifiés sur la fixture d'événement de référence et les événements métier `Employees` sont couverts par leurs tests ; aucun scanner générique de toutes les classes `Events/*` n'est encore présent.
+- `SharedIsolationTest` vérifie les références de `app/Shared` vers `App\Domains` ; les contrôles d'isolation vérifient en plus les frontières Authentication/Audit/Authorization et l'absence de cycle impliquant Authentication.
+- PHPStan/Larastan est installé et configuré (`composer analyse`) ; Laravel Pint reste l'outil de formatage (`vendor/bin/pint --test`).
+- **La CI ne teste ni MySQL, ni Redis, ni MariaDB, ni SMTP/S3 réel** : elle s'exécute sur SQLite en mémoire avec cache/session/mail/queue de test. Les tests d'intégration réels (concurrence SQL, drivers de session de production, livraison SMTP, workers, stockage S3, déploiement) restent à valider dans des environnements isolés autorisés.
 - Les limites des tests d'architecture et de leurs fixtures décrites ci-dessus restent inchangées.
 
 ## 12. Limites actuelles et éléments non encore implémentés
 
-- **Métier** : aucun domaine métier fonctionnel, aucune action, aucun service, aucun modèle, aucune policy, aucune table, aucune migration de domaine, aucun contrat, DTO, événement, listener, composant Filament de domaine ou composant Livewire applicatif.
-- **Services partagés** : `Authentication`, `Authorization`, `Audit`, `Storage`, `Notifications`, `Support` non implémentés ; `app/Shared` vide de code de production.
-- **Base de données** : seules les trois migrations centrales Laravel existent ; aucune migration n'a été exécutée sur MySQL pendant les missions d'architecture/documentation. La base et l'utilisateur `rh_c2me` dans le conteneur MySQL existant ne sont pas vérifiés par le dépôt ; aucun déploiement MariaDB n'a été démontré.
-- **Exploitation** : `composer setup` a été validé sur un clone GitHub neuf sous Laravel Herd (PHP 8.5.13, Composer 2.11.4, Node 24.22.2 : 142 packages Composer, 87 packages npm, build Vite, 58 tests / 242 assertions, 80 fichiers validés par Pint) ; cette validation ne couvre ni les migrations MySQL, ni le fonctionnement réel de Redis, ni le déploiement. `composer dev` n'a pas été exécuté intégralement ; Mailpit n'est pas configuré ni vérifié (`MAIL_MAILER=log` dans `.env.example`).
-- **Stockage** : la configuration des disques `local`, `public` et `s3` existe (voir section 8), mais le stockage privé n'est pas finalisé : aucun système de gestion documentaire, aucun stockage de documents RH et aucun contrôle d'accès aux documents ne sont implémentés ; `public/storage` n'est pas lié dans l'état local vérifié (création via `php artisan storage:link`).
-- **Déploiement** : le workflow de déploiement staging `.github/workflows/deploy-staging.yml` est défini (voir [`docs/deployment-staging.md`](deployment-staging.md)), mais aucun premier déploiement staging contrôlé n'a encore été réalisé avec succès ; aucun déploiement production n'est automatisé.
-- **Qualité** : le formatage est validé sur l'ensemble du projet — Laravel Pint passe (`vendor/bin/pint --test` code 0, 80 fichiers validés lors de l'installation sur clone neuf), y compris sur les deux fichiers corrigés (`app/Providers/AppServiceProvider.php`, `tests/Feature/DomainProvidersTest.php`) — et la CI GitHub Actions est opérationnelle et réussie sur le commit `600a4b1fdd1618f44bb6ee06f5652ada74345449`. **PHPStan et Larastan ne sont pas installés ni configurés** : l'analyse statique avancée reste à réaliser et relève du périmètre RC-15 / RC-35.
-- **Interfaces** : panneau Filament `admin` configuré et testé, mais aucun écran métier ; aucune organisation Livewire personnalisée validée.
-- **Découvertes** : les mécanismes sont opérationnels et testés, mais aucun élément réel à découvrir (hormis les dix providers) n'existe encore ; leurs limites propres sont décrites en section 6.
+- **Métier** : le domaine `Employees` est fonctionnel dans son périmètre documenté (`docs/employees.md`). Les neuf autres domaines restent des squelettes sans logique métier, sans contrat public dédié ni composant Filament propre.
+- **Services partagés** : `Authentication`, `Authorization` et `Audit` sont implémentés et documentés dans leurs fichiers dédiés ; `Storage`, `Notifications` et `Support` restent non implémentés.
+- **Base de données** : les migrations centrales couvrent le socle Laravel, `activity_log`, les tables Authorization et `users.role_id` ; `Employees` possède ses migrations et tables métier. La validation des migrations, verrous et transactions sur MySQL/MariaDB réels reste à conduire dans un environnement isolé autorisé ; aucune migration n'est exécutée par les tests sur une base locale ou distante.
+- **Exploitation** : les validations locales et CI s'appuient sur SQLite `:memory:`, les drivers `array`/`sync` et des transports simulés ; elles ne couvrent ni MySQL/MariaDB, ni Redis réel, ni SMTP, ni S3/OVHcloud, ni workers en conditions réelles. `composer dev` et Mailpit ne sont pas validés dans cette documentation.
+- **Stockage** : la configuration des disques `local`, `public` et `s3` existe (voir section 8), mais aucun système de gestion documentaire, aucun stockage de documents RH et aucun contrôle d'accès aux documents ne sont implémentés ; `public/storage` n'est pas lié dans l'état local vérifié (création via `php artisan storage:link`).
+- **Déploiement** : le workflow de déploiement staging `.github/workflows/deploy-staging.yml` est défini (voir [`docs/deployment-staging.md`](deployment-staging.md)), mais aucun déploiement production n'est automatisé et les recettes réelles restent à documenter par les tickets d'exploitation.
+- **Qualité** : Laravel Pint (`vendor/bin/pint --test`), PHPStan/Larastan (`composer analyse`), Pest (`composer test`), `composer validate --no-check-publish` et `npm run build` constituent les contrôles de référence ; les résultats détaillés sont à vérifier à la révision courante et dans la CI, sans figer de compteurs dans ce document.
+- **Interfaces** : les deux panneaux Filament Administration et Salarié sont opérationnels avec leurs pages, resources et widgets documentés dans `docs/filament.md`, `docs/authentication.md`, `docs/authorization.md`, `docs/employees.md` et `docs/audit.md` ; aucune convention Livewire personnalisée hors Filament n'est définie.
+- **Découvertes** : les providers, composants Filament de domaine et migrations de domaine `Employees` sont découverts ; les listeners natifs couvrent `app/Listeners/AuditAuthenticationListener.php`. Les composants de domaine et listeners futurs devront respecter les mécanismes décrits en section 6.

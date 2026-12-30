@@ -869,24 +869,36 @@ Garanties et limites :
 
 - l’identifiant saisi, le mot de passe et tout cookie, jeton ou secret ne sont
   jamais lus pour construire l’événement et ne sont jamais enregistrés ;
+- les échecs de connexion restent `anonymous` sans `actorId` ni ressource afin
+  de ne pas exposer le compte testé ; le `failure_reason` distingue les
+  identifiants invalides du refus d’accès au panneau ;
 - un refus d’autorisation ordinaire (HTTP 403) ne produit pas d’événement
   d’échec d’authentification ;
-- chaque tentative échouée produit un seul événement ;
-- l’écriture est synchrone via `AuditLogger::record()`, sans transaction
-  métier artificielle ; une exception d’écriture est propagée ;
+- chaque tentative échouée produit un seul événement ; les connexions réussies,
+  déconnexions et réinitialisations réussies en produisent également un seul ;
+- le `correlation_id` est résolu par le logger depuis `AuditContext` (UUID de
+  requête HTTP posé par `AssignAuditCorrelationId`, ou généré à défaut) et
+  chaque événement persisté en porte un ;
+- l’écriture est synchrone via `AuditLogger::record()`, sans transaction métier
+  artificielle pour les événements de session ; une exception d’écriture est
+  propagée ;
 - si l’écriture Audit échoue après une connexion, la session est invalidée, les
   guards en mémoire sont oubliés et le cookie de mémorisation en attente est
   retiré avant propagation de l’erreur. La session n’étant pas une transaction
   SQL, son état ne peut pas être annulé par un rollback Audit ;
-- une déconnexion déjà effective ne peut pas être annulée si l’écriture Audit
-  échoue : l’exception est propagée, la session reste déconnectée ;
+- si l’écriture Audit échoue pendant une déconnexion, l’exception est propagée
+  (réponse d’erreur, sans faux succès) et le nettoyage local est tout de même
+  terminé : guards oubliés, session invalidée, token CSRF renouvelé, cookie de
+  mémorisation expiré et `remember_token` renouvelé par Laravel. Aucune ligne
+  `authentication.logout` n’est écrite ;
 - la demande de récupération de mot de passe n’est jamais auditée ; seule une
   réinitialisation réussie produit `authentication.password_reset_succeeded`,
   sans mot de passe, hash, jeton, lien, cookie ni adresse e-mail ;
 - la page Filament de réinitialisation encadre l’opération native et l’écriture
   Audit dans une même transaction SQL : si l’écriture Audit échoue, l’exception
   est propagée et le mot de passe, le `remember_token` et le jeton restent
-  inchangés (jeton non consommé).
+  inchangés (jeton non consommé). Les compteurs de limitation de tentatives ne
+  sont pas annulés par le rollback SQL.
 
 ### Gestion des autorisations
 

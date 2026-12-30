@@ -101,17 +101,15 @@ class AuthenticationPasswordRecoveryArchitectureTest extends TestCase
         }
     }
 
-    public function test_password_recovery_code_does_not_reference_business_domains_or_authorization_internals(): void
+    public function test_password_recovery_code_does_not_reference_business_domains_audit_or_authorization(): void
     {
         $extractor = new PhpReferenceExtractor;
         $path = app_path('Support/Filament/Auth');
 
         foreach ([
             'App\\Domains',
-            'App\\Shared\\Authorization\\Services',
-            'App\\Shared\\Authorization\\Models',
-            'App\\Shared\\Authorization\\Policies',
-            'App\\Shared\\Authorization\\Providers',
+            'App\\Shared\\Audit',
+            'App\\Shared\\Authorization',
             'Spatie\\Activitylog',
         ] as $prefix) {
             $this->assertSame(

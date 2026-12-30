@@ -1,8 +1,8 @@
-# Authentification — socle `Shared\Authentication`, sessions et récupération des accès (RC-245, LOT 1 à LOT 3)
+# Authentification — socle `Shared\Authentication`, sessions et récupération des accès (RC-245, LOT 1 à LOT 4)
 
-Documentation technique du socle transverse d’authentification, de la sécurisation des sessions et du parcours de récupération/réinitialisation de mot de passe RC-245 : responsabilités, contrats publics, cycle de vie des sessions, intégration Laravel/Filament, sécurité, Audit, limites et tests.
+Documentation technique du socle transverse d’authentification, de la sécurisation des sessions et du parcours de récupération/réinitialisation de mot de passe RC-245 : responsabilités, contrats publics, cycle de vie des sessions, intégration Laravel/Filament, sécurité, Audit, Authorization, limites et tests.
 
-> **Périmètre actuel** : le LOT 1 a livré le socle minimal `app/Shared/Authentication` et le contrat `IdentityReader`. Le LOT 2 sécurise et documente les connexions, déconnexions et sessions en conservant les mécanismes natifs Laravel et Filament. Le LOT 3 ajoute le parcours complet de récupération et de réinitialisation de mot de passe pour les deux panneaux Filament (Administration et Salarié), en s’appuyant sur le Password Broker Laravel, les pages Filament natives, la notification native Laravel/Filament et le listener Audit existant. Il n’ajoute aucun contrat public, aucun DTO, aucun service de récupération parallèle, aucune activation/désactivation métier de compte, aucune invitation, aucune gestion de rôles et aucune révocation globale multi-appareils.
+> **Périmètre actuel** : le LOT 1 a livré le socle minimal `app/Shared/Authentication` et le contrat `IdentityReader`. Le LOT 2 sécurise et documente les connexions, déconnexions et sessions en conservant les mécanismes natifs Laravel et Filament. Le LOT 3 ajoute le parcours complet de récupération et de réinitialisation de mot de passe pour les deux panneaux Filament (Administration et Salarié), en s’appuyant sur le Password Broker Laravel, les pages Filament natives, la notification native Laravel/Filament et le listener Audit existant. Le LOT 4 finalise et vérifie l’intégration transverse avec Audit, Authorization et les deux panneaux, sans réimplémenter les mécanismes natifs : il complète le nettoyage de session en cas d’échec Audit lors d’une déconnexion et verrouille par des tests d’intégration et d’architecture les contrats, événements, frontières et non-régressions. Aucun contrat public, DTO ou service métier n’est ajouté ; aucune activation/désactivation métier de compte, invitation, gestion de rôles ou révocation globale multi-appareils n’est incluse.
 
 ## 1. Responsabilités du domaine
 
@@ -185,6 +185,8 @@ Conséquences vérifiées par les tests :
 - la déconnexion d’un invité (route protégée) redirige vers la page de connexion du panneau sans erreur ;
 - si l’événement Laravel `Logout` ou `CurrentDeviceLogout` est émis sans utilisateur (`null`), le listener Audit ne lève plus d’erreur de type et n’enregistre aucun événement `authentication.logout` sans acteur `User` identifié.
 
+**Échec d’écriture Audit lors d’une déconnexion** : le listener Audit intercepte l’exception, termine le nettoyage local déjà entamé par Laravel (`Auth::forgetGuards()`, `session()->invalidate()`, `session()->regenerateToken()`) sans retirer le cookie d’expiration du « se souvenir de moi » déjà préparé par `SessionGuard`, puis propage l’exception. Le `remember_token` a déjà été renouvelé par la déconnexion native lorsque l’utilisateur en possédait un ; la session serveur et l’ancien cookie de session ne sont plus utilisables. La réponse HTTP est une erreur (aucun faux succès), aucune ligne Audit `authentication.logout` n’est créée et l’utilisateur reste déconnecté. Le même nettoyage s’applique à `CurrentDeviceLogout` émis par `AuthenticateSession`.
+
 ### 4.4 Protection CSRF
 
 - `PreventRequestForgery` fait partie de la pile commune des deux panneaux ; les routes de connexion/déconnexion et les mises à jour Livewire s’appuient sur les mécanismes CSRF natifs de Laravel/Filament.
@@ -323,7 +325,9 @@ Le logger Audit complète l’enveloppe normalisée : résultat `success`, date/
 
 Aucun événement Audit n’est créé pour une demande de récupération, une validation échouée, un jeton invalide/expiré/déjà consommé ou une tentative refusée.
 
-**Échec d’écriture Audit** : le contrat `AuditLogger` impose de propager les exceptions d’écriture. La page `ResetPassword` encadre la réinitialisation native dans une transaction SQL ; si l’écriture Audit échoue, l’exception est propagée et la transaction est annulée : le mot de passe, le `remember_token` et le jeton de réinitialisation restent inchangés (le jeton n’est pas consommé) et aucune ligne Audit n’est créée. L’utilisateur peut réessayer avec le même lien lorsque l’Audit redevient disponible. Aucune infrastructure Audit ni règle générale Audit n’est modifiée.
+**Échec d’écriture Audit** : le contrat `AuditLogger` impose de propager les exceptions d’écriture. La page `ResetPassword` encadre la réinitialisation native dans une transaction SQL ; si l’écriture Audit échoue, l’exception est propagée et la transaction est annulée : le mot de passe, le `remember_token` et le jeton de réinitialisation restent inchangés (le jeton n’est pas consommé) et aucune ligne Audit n’est créée. Les compteurs de limitation Livewire et du broker ne sont pas annulés par le rollback SQL ; l’utilisateur peut réessayer avec le même lien après la fenêtre de limitation éventuelle lorsque l’Audit redevient disponible. Aucune infrastructure Audit ni règle générale Audit n’est modifiée.
+
+**Corrélation et acteur** : les événements d’authentification sont construits sans identifiant saisi, sans mot de passe et sans secret. Le `correlation_id` est résolu par le logger Audit depuis `AuditContext` (alimenté par `AssignAuditCorrelationId` pour chaque requête HTTP) ou généré à défaut ; chaque événement persisté porte un UUID de corrélation. Les échecs de connexion restent volontairement `anonymous` sans `actorId` ni ressource afin de ne pas exposer le compte testé dans l’événement.
 
 ## 6. Interaction avec Authorization
 
@@ -341,6 +345,7 @@ Aucun événement Audit n’est créé pour une demande de récupération, une v
 - Authentication ne crée aucun listener et n’émet aucun événement Audit parallèle en dehors du listener existant.
 - `IdentityReader` est en lecture seule et ne produit aucun événement d’authentification ni enregistrement `activity_log`.
 - Les règles générales de journalisation Audit ne sont pas modifiées : aucun mot de passe, hash, jeton de mémorisation ou de réinitialisation, lien de récupération, identifiant ou contenu de cookie de session, token CSRF, contenu de session, adresse e-mail saisie lors d’une demande, donnée personnelle inutile ni trace brute de secrets ne sont enregistrés dans les événements Audit ou les logs. Les tests capturent les événements Audit et les logs émis pendant demande/réinitialisation pour vérifier l’absence de ces secrets.
+- En cas d’échec d’écriture Audit, la propagation est conservée pour toutes les actions : nettoyage de session pour une connexion réussie ou une déconnexion, rollback SQL pour une réinitialisation, exception directe pour un échec de connexion.
 
 ## 8. Frontière avec Employees et RC-16
 
@@ -363,6 +368,7 @@ Le parcours de récupération ne crée, n’active, ne désactive ni ne révoque
 - La réinitialisation ne connecte pas automatiquement l’utilisateur, renouvelle le `remember_token`, invalide les anciennes sessions via `AuthenticateSession`, refuse l’ancien mot de passe à la connexion et ne modifie aucun rôle.
 - En cas d’échec Audit, la transaction de réinitialisation est annulée et l’exception est propagée conformément au contrat `AuditLogger`.
 - La déconnexion sans utilisateur authentifié est sûre et n’écrit pas d’événement `authentication.logout` sans acteur utilisateur.
+- En cas d’échec Audit pendant une déconnexion, la session est tout de même invalidée, le token CSRF renouvelé, le cookie de mémorisation expiré et l’ancien cookie de session rejeté ; l’exception est propagée sans faux succès.
 - Le socle n’effectue aucune écriture en base de données en dehors du parcours natif de réinitialisation et n’exige aucune migration supplémentaire.
 
 ## 10. Dépendances autorisées et interdites
@@ -382,9 +388,11 @@ Dépendances interdites :
 - Filament dans le socle transverse ;
 - références sortantes vers Authorization ou Audit créant un cycle.
 
-Le parcours de récupération dans `app/Support/Filament/Auth` reste limité aux types natifs Laravel/Filament, au modèle `User` via le broker et aux contrats publics Audit/Authorization existants ; il ne référence aucun domaine métier ni namespace interne Authorization/Audit. Le listener d’authentification consomme uniquement les contrats, DTO et enums publics Audit.
+Le parcours de récupération dans `app/Support/Filament/Auth` reste limité aux types natifs Laravel/Filament et au modèle `User` via le broker ; il ne référence aucun domaine métier, aucun namespace Audit et aucun namespace Authorization, même public. Le listener d’authentification consomme uniquement les contrats, DTO et enums publics Audit et ne référence ni Authorization ni les internes Audit.
 
-`tests/Feature/Architecture/AuthenticationIsolationTest.php` vérifie ces frontières, l’absence de dépendance circulaire avec Authorization et Audit, la signature du contrat, l’immuabilité du DTO, l’absence de lecture de mot de passe ou de jeton de mémorisation dans le socle, l’absence d’exposition de types HTTP/Session/Guard/Response dans les contrats et DTO publics, et l’absence de dépendance entrante depuis Authorization ou Audit. `tests/Feature/Architecture/AuthenticationPasswordRecoveryArchitectureTest.php` vérifie en complément l’extension des pages/notification natives Filament et Laravel, l’absence de génération de jeton ou de hachage parallèle, l’absence de broker/dépôt de jetons personnalisé, l’absence de dépendance aux domaines ou aux internes Authorization/Audit et le maintien du contour public minimal d’Authentication.
+`tests/Feature/Architecture/AuthenticationIsolationTest.php` vérifie ces frontières, l’absence de dépendance sortante d’Authentication et de `app/Support/Filament/Auth` vers Audit ou Authorization, l’absence de dépendance entrante depuis Authorization/Audit ou le listener, la signature du contrat, l’immuabilité du DTO, l’absence de lecture de mot de passe ou de jeton de mémorisation dans le socle, l’absence d’exposition de types HTTP/Session/Guard/Response dans les contrats et DTO publics. `tests/Feature/Architecture/AuthenticationPasswordRecoveryArchitectureTest.php` vérifie en complément l’extension des pages/notification natives Filament et Laravel, l’absence de génération de jeton ou de hachage parallèle, l’absence de broker/dépôt de jetons personnalisé, l’absence de dépendance aux domaines, à Audit ou à Authorization et le maintien du contour public minimal d’Authentication.
+
+Ces contrôles encadrent l’absence de cycle impliquant Authentication. Les échanges préexistants entre Audit et Authorization (consommation de `AuthorizationService` par les policies/notifications Audit et des contrats Audit par les producteurs Authorization) restent limités à leurs contrats publics et ne font pas intervenir Authentication.
 
 ## 11. Tests disponibles
 
@@ -404,6 +412,7 @@ Tests dédiés aux sessions LOT 2 (`tests/Feature/Shared/Authentication/Authenti
 
 - connexion réussie : régénération de l’identifiant de session et du token CSRF, ancien identifiant pré-authentification détruit et inutilisable (anti-fixation) ;
 - déconnexion explicite : invalidation de la session serveur, rotation de l’identifiant de session et du token CSRF, rejet de l’ancien cookie de session, événement Audit `authentication.logout` ;
+- déconnexion avec échec Audit : propagation de l’erreur (HTTP 500), invalidation de la session, rotation du token CSRF, expiration du cookie de mémorisation, renouvellement du `remember_token`, rejet des anciens cookies et absence de faux événement de succès ;
 - cookie « se souvenir de moi » : expiration au logout, renouvellement du `remember_token`, rejet de l’ancien cookie de mémorisation et de l’ancienne session ;
 - `AuthenticateSession` : session refusée et vidée après changement de mot de passe, événement Audit `authentication.logout` unique ;
 - session expirée et cookie de session invalide : refus d’accès sans événement Audit ;
@@ -438,9 +447,9 @@ Tests dédiés à la récupération/réinitialisation LOT 3 :
 
 Tests Audit existants conservés et complétés :
 
-- `tests/Feature/Shared/Audit/AuditAuthenticationProducerTest.php` : succès/échec de connexion, refus de panneau, logout explicite, `CurrentDeviceLogout`, invalidation par `AuthenticateSession`, échecs Audit de connexion et nettoyage sans secrets dans les logs ;
+- `tests/Feature/Shared/Audit/AuditAuthenticationProducerTest.php` : succès/échec de connexion, refus de panneau, logout explicite, `CurrentDeviceLogout`, invalidation par `AuthenticateSession`, corrélation des quatre événements via `AuditContext`, échecs Audit de connexion et nettoyage sans secrets dans les logs ;
 - `tests/Feature/Filament/FilamentPanelAccessTest.php` : contrôles d’accès des deux panneaux et isolation des profils ;
-- `tests/Feature/Architecture/AuthenticationIsolationTest.php` et `AuthenticationPasswordRecoveryArchitectureTest.php`.
+- `tests/Feature/Architecture/AuthenticationIsolationTest.php` et `AuthenticationPasswordRecoveryArchitectureTest.php` : absence de dépendance entrante/sortante entre Authentication et Audit/Authorization, absence de cycle impliquant Authentication et absence de duplication des mécanismes natifs.
 
 Commandes de validation :
 
@@ -465,6 +474,8 @@ Les tests utilisent exclusivement SQLite `:memory:` et les réglages de `phpunit
 - Comme dans le mécanisme natif Filament, un jeton valide présenté sur le formulaire d’un autre panneau est refusé par le contrôle `canAccessPanel()` (message générique, aucune mutation du mot de passe, du rôle ou des droits) et consommé par le Password Broker ; le lien généré reste lié au panneau demandeur par sa route signée. Cette consommation est inhérente au mécanisme natif retenu : le callback Filament refuse la mutation puis le Password Broker supprime le jeton après le retour du callback. L’éviter exigerait de contourner le Password Broker ou de réimplémenter la page Filament, ce qui est exclu par le périmètre ; le comportement est donc conservé et couvert par un test dédié.
 - `AuthenticateSession` et le logout restent les implémentations natives Filament/Laravel ; aucune révocation globale multi-appareils, aucune déconnexion forcée administrative et aucune gestion d’état métier de compte ne sont ajoutées. Les sessions existantes sont invalidées à leur prochaine requête, pas purgées immédiatement côté serveur pour tous les drivers.
 - Aucune règle d’historique empêchant de choisir à nouveau la même chaîne de mot de passe n’est ajoutée : la politique native Laravel 13 (minimum 8 caractères et confirmation) est conservée, et l’ancien mot de passe n’est plus accepté pour se connecter dès lors que le hash a changé.
-- Les tests s’exécutent sur SQLite `:memory:` ; la cohérence transactionnelle de la réinitialisation et de l’écriture Audit n’est pas revalidée sur MySQL/MariaDB ou un autre driver réel.
+- Les tests s’exécutent sur SQLite `:memory:` ; la cohérence transactionnelle de la réinitialisation et de l’écriture Audit, ainsi que les échecs Audit de connexion/déconnexion, ne sont pas revalidés sur MySQL/MariaDB ou un autre driver réel. Le comportement des verrous, transactions et sessions de production (base de données/Redis) reste à valider en intégration isolée.
+- En cas d’échec Audit pendant une réinitialisation, les compteurs de limitation Livewire et du broker ne sont pas annulés par le rollback SQL : l’utilisateur peut être temporairement limité avant de pouvoir réessayer avec le même jeton.
+- En cas d’échec Audit pendant une déconnexion, l’exception est propagée (réponse d’erreur) et la session est invalidée ; le cookie de mémorisation est expiré et le `remember_token` renouvelé par le mécanisme natif, mais aucun événement Audit n’est disponible pour cette déconnexion.
 - Les pages de récupération réutilisent les composants et le thème natifs Filament ; les tests vérifient le rendu HTML, les libellés français, les logos, le thème clair/sombre et les erreurs de validation, mais ne remplacent pas une recette navigateur avec lecteur d’écran ni un audit d’accessibilité outillé.
 - Aucun parcours d’invitation, d’activation/désactivation de compte, de gestion des rôles ou de révocation métier n’est inclus ; ces sujets relèvent des lots suivants ou de RC-16.

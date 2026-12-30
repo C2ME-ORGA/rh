@@ -50,7 +50,10 @@ final class AuditAuthenticationListener
                 ],
             ));
         } catch (Throwable $exception) {
-            $this->invalidateAuthenticationAfterAuditFailure($event->guard);
+            $this->invalidateAuthenticationAfterAuditFailure(
+                $event->guard,
+                unqueueRecallerCookie: true,
+            );
 
             throw $exception;
         }
@@ -104,15 +107,15 @@ final class AuditAuthenticationListener
 
     public function handleLogout(Logout $event): void
     {
-        $this->recordLogout($event->user);
+        $this->recordLogout($event->user, $event->guard);
     }
 
     public function handleCurrentDeviceLogout(CurrentDeviceLogout $event): void
     {
-        $this->recordLogout($event->user);
+        $this->recordLogout($event->user, $event->guard);
     }
 
-    private function recordLogout(?Authenticatable $user): void
+    private function recordLogout(?Authenticatable $user, string $guardName): void
     {
         $user = $this->resolveUser($user);
 
@@ -120,18 +123,31 @@ final class AuditAuthenticationListener
             return;
         }
 
-        $this->audit->record(new AuditEventData(
-            action: 'authentication.logout',
-            actorType: AuditActorType::User,
-            actorId: $this->userId($user),
-            subjectType: User::class,
-            subjectId: $this->userId($user),
-            ipAddress: $this->ipAddress(),
-            properties: [
-                'source' => 'web',
-                'operation' => 'logout',
-            ],
-        ));
+        try {
+            $this->audit->record(new AuditEventData(
+                action: 'authentication.logout',
+                actorType: AuditActorType::User,
+                actorId: $this->userId($user),
+                subjectType: User::class,
+                subjectId: $this->userId($user),
+                ipAddress: $this->ipAddress(),
+                properties: [
+                    'source' => 'web',
+                    'operation' => 'logout',
+                ],
+            ));
+        } catch (Throwable $exception) {
+            // La déconnexion native a déjà retiré l'identité et préparé
+            // l'expiration du cookie de mémorisation avant l'événement. On
+            // termine tout de même l'invalidation locale de session et le
+            // renouvellement CSRF avant de propager l'échec Audit.
+            $this->invalidateAuthenticationAfterAuditFailure(
+                $guardName,
+                unqueueRecallerCookie: false,
+            );
+
+            throw $exception;
+        }
     }
 
     private function resolveUser(?Authenticatable $user): ?User
@@ -155,21 +171,29 @@ final class AuditAuthenticationListener
         return app()->bound('request') ? request()->ip() : null;
     }
 
-    private function invalidateAuthenticationAfterAuditFailure(string $guardName): void
-    {
-        try {
-            $guard = Auth::guard($guardName);
+    private function invalidateAuthenticationAfterAuditFailure(
+        string $guardName,
+        bool $unqueueRecallerCookie,
+    ): void {
+        if ($unqueueRecallerCookie) {
+            try {
+                $guard = Auth::guard($guardName);
 
-            if ($guard instanceof SessionGuard) {
-                $guard->getCookieJar()->unqueue($guard->getRecallerName());
+                if ($guard instanceof SessionGuard) {
+                    $guard->getCookieJar()->unqueue($guard->getRecallerName());
+                }
+            } catch (Throwable $cleanupException) {
+                $this->reportCleanupFailure('recaller_cookie', $cleanupException);
             }
-        } catch (Throwable $cleanupException) {
-            $this->reportCleanupFailure('recaller_cookie', $cleanupException);
         }
 
         try {
             Auth::forgetGuards();
+        } catch (Throwable $cleanupException) {
+            $this->reportCleanupFailure('guards', $cleanupException);
+        }
 
+        try {
             if (app()->bound('session')) {
                 $session = app('session')->driver();
                 $session->invalidate();

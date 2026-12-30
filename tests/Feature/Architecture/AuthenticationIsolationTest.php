@@ -173,19 +173,58 @@ class AuthenticationIsolationTest extends TestCase
             app_path('Shared/Authorization'),
             app_path('Shared/Audit'),
         ] as $path) {
-            $references = $extractor->referencesInDirectory(
-                $path,
+            foreach ([
                 'App\\Shared\\Authentication',
-            );
+                'App\\Support\\Filament\\Auth',
+                'App\\Listeners\\AuditAuthenticationListener',
+            ] as $prefix) {
+                $references = $extractor->referencesInDirectory(
+                    $path,
+                    $prefix,
+                );
 
-            $this->assertSame(
-                [],
-                $references,
-                'Absence de dépendance circulaire avec Authentication attendue : '.implode(PHP_EOL, array_map(
-                    fn (array $entry): string => "{$entry['reference']} dans {$entry['file']}",
+                $this->assertSame(
+                    [],
                     $references,
-                )),
-            );
+                    "Absence de dépendance circulaire avec l’authentification attendue ({$prefix}) : ".implode(PHP_EOL, array_map(
+                        fn (array $entry): string => "{$entry['reference']} dans {$entry['file']}",
+                        $references,
+                    )),
+                );
+            }
         }
+    }
+
+    public function test_authentication_does_not_depend_on_audit_or_authorization(): void
+    {
+        $extractor = new PhpReferenceExtractor;
+
+        foreach ([
+            app_path('Shared/Authentication'),
+            app_path('Support/Filament/Auth'),
+        ] as $path) {
+            foreach ([
+                'App\\Shared\\Audit',
+                'App\\Shared\\Authorization',
+            ] as $prefix) {
+                $references = $extractor->referencesInDirectory($path, $prefix);
+
+                $this->assertSame(
+                    [],
+                    $references,
+                    "Absence de dépendance de {$path} vers {$prefix} attendue : ".implode(PHP_EOL, array_map(
+                        fn (array $entry): string => "{$entry['reference']} dans {$entry['file']}",
+                        $references,
+                    )),
+                );
+            }
+        }
+
+        $listenerReferences = $extractor->referencesInFile(
+            app_path('Listeners/AuditAuthenticationListener.php'),
+            'App\\Shared\\Authorization',
+        );
+
+        $this->assertSame([], $listenerReferences);
     }
 }

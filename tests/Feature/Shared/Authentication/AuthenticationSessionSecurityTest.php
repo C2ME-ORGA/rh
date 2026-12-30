@@ -3,6 +3,8 @@
 namespace Tests\Feature\Shared\Authentication;
 
 use App\Models\User;
+use App\Shared\Audit\Contracts\AuditLogger;
+use App\Shared\Audit\Data\AuditEventData;
 use App\Shared\Authorization\Enums\SystemRole;
 use App\Shared\Authorization\Models\Role;
 use App\Support\Filament\Auth\AuditLogin;
@@ -34,6 +36,7 @@ use Illuminate\View\Middleware\ShareErrorsFromSession;
 use Livewire\Livewire;
 use Livewire\Mechanisms\PersistentMiddleware\PersistentMiddleware;
 use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
 use Symfony\Component\HttpFoundation\Cookie;
 use Tests\TestCase;
 
@@ -168,6 +171,90 @@ class AuthenticationSessionSecurityTest extends TestCase
             (int) $user->getKey(),
             (int) $logoutRows->firstOrFail()->causer_id,
         );
+    }
+
+    #[DataProvider('panels')]
+    public function test_logout_audit_failure_propagates_and_still_invalidates_session_and_remember_cookie(
+        string $panelId,
+        SystemRole $role,
+        string $loginPath,
+        string $protectedPath,
+    ): void {
+        $user = $this->userWithRole($role, $panelId.'-logout-audit-failure@example.test');
+        $sessionCookie = (string) config('session.cookie');
+
+        $this->get($loginPath)->assertOk();
+        $this->loginViaFilament($user, $panelId, remember: true);
+
+        $recaller = $this->queuedRememberCookie();
+        $recallerName = $recaller->getName();
+        $recallerValue = (string) $recaller->getValue();
+
+        $this->app['cookie']->unqueue($recallerName);
+
+        $oldRememberToken = (string) DB::table('users')
+            ->where('id', $user->getKey())
+            ->value('remember_token');
+
+        $this->assertNotSame('', $oldRememberToken);
+
+        ['id' => $sessionId, 'token' => $csrfToken] = $this->persistAndResetSession();
+
+        $this->app->instance(AuditLogger::class, new class implements AuditLogger
+        {
+            public function record(AuditEventData $event): void
+            {
+                throw new RuntimeException('Audit indisponible');
+            }
+        });
+
+        $response = $this->callWithCookies(
+            'POST',
+            route('filament.'.$panelId.'.auth.logout'),
+            [
+                $sessionCookie => $sessionId,
+                $recallerName => $recallerValue,
+            ],
+        );
+
+        $response->assertStatus(500);
+        $response->assertCookieExpired($recallerName);
+
+        $this->assertGuest();
+
+        $store = $this->app['session']->driver();
+        $postLogoutSessionId = (string) $store->getId();
+        $postLogoutToken = (string) $store->token();
+
+        $this->assertNotSame($sessionId, $postLogoutSessionId);
+        $this->assertNotSame('', $postLogoutToken);
+        $this->assertNotSame($csrfToken, $postLogoutToken);
+        $this->assertSame([], $this->authenticationSessionKeys($store->all()));
+
+        $newRememberToken = (string) DB::table('users')
+            ->where('id', $user->getKey())
+            ->value('remember_token');
+
+        $this->assertNotSame('', $newRememberToken);
+        $this->assertNotSame($oldRememberToken, $newRememberToken);
+        $this->assertSame(
+            ['authentication.login_succeeded'],
+            DB::table('activity_log')->orderBy('id')->pluck('description')->all(),
+        );
+
+        $this->resetSessionState();
+
+        $this->callWithCookies('GET', $protectedPath, [$sessionCookie => $sessionId])
+            ->assertRedirect(route('filament.'.$panelId.'.auth.login'));
+
+        $this->assertGuest();
+
+        $this->resetSessionState();
+
+        $this->callWithCookies('GET', $protectedPath, [$recallerName => $recallerValue])
+            ->assertRedirect(route('filament.'.$panelId.'.auth.login'));
+
+        $this->assertGuest();
     }
 
     #[DataProvider('panels')]
