@@ -109,26 +109,14 @@ final class NotificationChannelAvailability
             return app()->environment('testing');
         }
 
-        if (in_array($driver, ['failover', 'roundrobin'], true)) {
-            $connections = $configuration['connections'] ?? null;
+        if ($driver === 'roundrobin') {
+            // Laravel Queue n'enregistre pas de connecteur roundrobin
+            // (contrairement aux transports mail) : ce driver est inutilisable.
+            return false;
+        }
 
-            if (! is_array($connections) || $connections === []) {
-                return false;
-            }
-
-            foreach ($connections as $nestedConnection) {
-                if (
-                    ! is_string($nestedConnection)
-                    || ! $this->queueConnectionIsUsable(
-                        $nestedConnection,
-                        [...$visited, $name],
-                    )
-                ) {
-                    return false;
-                }
-            }
-
-            return true;
+        if ($driver === 'failover') {
+            return $this->failoverQueueIsAvailable($configuration, $name, $visited);
         }
 
         if ($driver === 'database') {
@@ -140,6 +128,39 @@ final class NotificationChannelAvailability
             ['beanstalkd', 'sqs', 'redis', 'deferred', 'background'],
             true,
         );
+    }
+
+    /**
+     * Laravel FailoverQueue essaie ses connexions jusqu'à la première réussie :
+     * le failover reste utilisable dès qu'au moins une destination l'est.
+     *
+     * @param  array<array-key, mixed>  $configuration
+     * @param  list<string>  $visited
+     */
+    private function failoverQueueIsAvailable(
+        array $configuration,
+        string $name,
+        array $visited,
+    ): bool {
+        $connections = $configuration['connections'] ?? null;
+
+        if (! is_array($connections) || $connections === []) {
+            return false;
+        }
+
+        foreach ($connections as $nestedConnection) {
+            if (
+                is_string($nestedConnection)
+                && $this->queueConnectionIsUsable(
+                    $nestedConnection,
+                    [...$visited, $name],
+                )
+            ) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
