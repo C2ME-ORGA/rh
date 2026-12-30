@@ -41,10 +41,12 @@ final class NotificationRequestFingerprint
             'id' => $request->recipient->userId,
         ];
 
-        if ($normalizedRecipientEmail !== null) {
-            if (! in_array(NotificationChannel::Email, $request->channels, true)) {
+        $emailChannelRequested = in_array(NotificationChannel::Email, $request->channels, true);
+
+        if ($emailChannelRequested) {
+            if ($normalizedRecipientEmail === null) {
                 throw new InvalidArgumentException(
-                    'Une adresse e-mail normalisée ne peut être fournie que pour une demande incluant le canal e-mail.',
+                    'Une adresse e-mail normalisée est requise lorsque le canal e-mail est demandé.',
                 );
             }
 
@@ -57,6 +59,10 @@ final class NotificationRequestFingerprint
             }
 
             $recipient['email'] = $normalized;
+        } elseif ($normalizedRecipientEmail !== null) {
+            throw new InvalidArgumentException(
+                'Une adresse e-mail normalisée ne peut être fournie que pour une demande incluant le canal e-mail.',
+            );
         }
 
         return [

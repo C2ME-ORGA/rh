@@ -115,7 +115,7 @@ La stratégie d’empreinte canonique est préparée par `Support\NotificationRe
 
 - producteur ;
 - type de notification ;
-- destinataire logique (`type=user`, identifiant) et, pour une demande incluant le canal e-mail, adresse e-mail normalisée résolue par le service ;
+- destinataire logique (`type=user`, identifiant) et, pour une demande incluant le canal e-mail, adresse e-mail normalisée résolue par le service, obligatoire dans ce cas et interdite pour le seul canal `internal` ;
 - canaux triés ;
 - contenu canonique : titre, corps, libellé d’action, URL d’action.
 
