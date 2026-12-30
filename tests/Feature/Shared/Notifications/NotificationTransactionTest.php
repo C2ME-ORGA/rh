@@ -22,11 +22,15 @@ class NotificationTransactionTest extends NotificationDeliveryTestCase
         ));
 
         $this->assertDatabaseCount('notifications', 0);
+        $this->assertDatabaseCount('notification_requests', 1);
+        $this->assertDatabaseCount('notification_distributions', 2);
         $this->assertSame([], $this->sentMessages());
 
         DB::commit();
 
         $this->assertDatabaseCount('notifications', 1);
+        $this->assertDatabaseCount('notification_requests', 1);
+        $this->assertDatabaseCount('notification_distributions', 2);
         $this->assertSame(1, $recipient->notifications()->count());
         $this->assertCount(1, $this->sentMessages());
     }
@@ -45,6 +49,8 @@ class NotificationTransactionTest extends NotificationDeliveryTestCase
         DB::rollBack();
 
         $this->assertDatabaseCount('notifications', 0);
+        $this->assertDatabaseCount('notification_requests', 0);
+        $this->assertDatabaseCount('notification_distributions', 0);
         $this->assertSame([], $this->sentMessages());
         $this->assertSame(0, $recipient->notifications()->count());
     }
@@ -78,6 +84,8 @@ class NotificationTransactionTest extends NotificationDeliveryTestCase
 
         $this->assertDatabaseHas('users', ['id' => $businessUser->id]);
         $this->assertDatabaseCount('notifications', 0);
+        $this->assertDatabaseCount('notification_requests', 1);
+        $this->assertDatabaseCount('notification_distributions', 1);
         $this->assertSame([], $this->sentMessages());
     }
 
@@ -88,5 +96,7 @@ class NotificationTransactionTest extends NotificationDeliveryTestCase
         $this->dispatch($this->request(userId: $recipient->id));
 
         $this->assertSame(1, $recipient->notifications()->count());
+        $this->assertDatabaseCount('notification_requests', 1);
+        $this->assertDatabaseCount('notification_distributions', 1);
     }
 }

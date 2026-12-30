@@ -5,10 +5,13 @@ namespace App\Shared\Notifications\Support;
 use App\Shared\Notifications\Data\NotificationRequestData;
 use App\Shared\Notifications\Enums\NotificationChannel;
 use InvalidArgumentException;
-use RuntimeException;
 
 final class NotificationRequestFingerprint
 {
+    public function __construct(
+        private readonly ?NotificationKeyRing $keyRing = null,
+    ) {}
+
     /**
      * Construit la représentation canonique de la demande utilisée pour
      * détecter la réutilisation d'une clé d'idempotence avec une demande différente.
@@ -79,23 +82,39 @@ final class NotificationRequestFingerprint
         ];
     }
 
+    public function canonicalJson(
+        NotificationRequestData $request,
+        ?string $normalizedRecipientEmail = null,
+    ): string {
+        return json_encode(
+            $this->canonicalPayload($request, $normalizedRecipientEmail),
+            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
+        );
+    }
+
     public function forRequest(
         NotificationRequestData $request,
         ?string $normalizedRecipientEmail = null,
     ): string {
-        $key = config('app.key');
-
-        if (! is_string($key) || $key === '') {
-            throw new RuntimeException(
-                'La clé applicative est requise pour calculer l\'empreinte d\'idempotence.',
-            );
-        }
-
-        $canonical = json_encode(
-            $this->canonicalPayload($request, $normalizedRecipientEmail),
-            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
+        return $this->forRequestWithKey(
+            $request,
+            $normalizedRecipientEmail,
+            $this->keyRing()->current(),
         );
+    }
 
-        return hash_hmac('sha256', $canonical, $key);
+    public function forRequestWithKey(
+        NotificationRequestData $request,
+        ?string $normalizedRecipientEmail,
+        NotificationKey $key,
+    ): string {
+        return $key->fingerprintHash(
+            $this->canonicalJson($request, $normalizedRecipientEmail),
+        );
+    }
+
+    private function keyRing(): NotificationKeyRing
+    {
+        return $this->keyRing ?? app(NotificationKeyRing::class);
     }
 }

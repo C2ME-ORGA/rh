@@ -1,6 +1,6 @@
 # Notifications — service transverse
 
-> **Périmètre RC-246 — LOT 2** : distribution effective des canaux publics `internal` et `email` via Laravel Notifications, Mail et Queue. Le registre SQL technique, le chiffrement persistant, l’idempotence persistante, les reprises et la réconciliation restent hors périmètre et sont reportés au LOT 3.
+> **Périmètre RC-246 — LOT 2 et LOT 3 sous-lot 1** : distribution effective des canaux publics `internal` et `email` via Laravel Notifications, Mail et Queue, registre SQL technique persistant, chiffrement des payloads du registre et des notifications natives, et idempotence persistante. Les revendications atomiques, tentatives, reprises, réconciliation et commandes d’exploitation restent à livrer dans les sous-lots suivants du LOT 3.
 
 ## 1. Objet
 
@@ -12,6 +12,14 @@ Les responsabilités sont séparées ainsi :
 |---|---|
 | `Contracts\NotificationDispatcher` | Contrat public unique ; seul point d’entrée pour les domaines |
 | `Services\LaravelNotificationDispatcher` | Implémentation Laravel et orchestration du cas d’usage |
+| `Services\NotificationRegistry` | Persistance transactionnelle du registre et résolution d’idempotence |
+| `Models\NotificationRequest`, `Models\NotificationDistribution` | Modèles Eloquent internes du registre |
+| `Models\EncryptedDatabaseNotification` | Modèle natif Laravel avec `data` chiffré au stockage |
+| `Casts\EncryptedPayloadCast` | Cast Eloquent chiffrant/déchiffrant la colonne native `data` |
+| `Support\NotificationKeyRing` | Dérivation HKDF des sous-clés HMAC et gestion du trousseau |
+| `Support\NotificationKey` | Porte les clés dérivées d’empreinte et de hash d’idempotence |
+| `Support\NotificationPayloadCipher` | Enveloppe chiffrée versionnée via le composant de chiffrement Laravel |
+| `Support\NotificationNativePayloadMigrator` | Backfill et rollback transactionnels des notifications natives |
 | `Channels\NotificationMessage` | Notification Laravel native portant la demande et ses canaux |
 | `Support\NotificationProducerValidator` | Contrôle technique des producteurs autorisés |
 | `Support\NotificationRecipientResolver` | Résolution du destinataire logique et de son adresse e-mail |
@@ -33,16 +41,19 @@ interface NotificationDispatcher
 }
 ```
 
-Au LOT 2, `dispatch()` :
+Au sous-lot 1 du LOT 3, `dispatch()` :
 
 1. valide le producteur ;
 2. vérifie la disponibilité de configuration de tous les canaux demandés ;
 3. résout l’utilisateur destinataire à partir de `userId` ;
-4. pour le canal `email`, résout et valide l’adresse e-mail du destinataire puis contrôle la représentation canonique de la demande ;
-5. planifie la notification Laravel native après validation de la transaction métier ;
-6. retourne un résultat `Accepted` décrivant les distributions planifiées.
+4. pour le canal `email`, résout et valide l’adresse e-mail du destinataire ;
+5. calcule la représentation canonique et les empreintes HMAC dérivées, puis recherche une demande existante par producteur et hash de clé d’idempotence ;
+6. persiste transactionnellement la demande et ses distributions dans le registre technique lorsqu’elle est nouvelle ;
+7. pour une demande identique existante, retourne `Existing` sans nouvelle écriture ni nouvelle mise en queue ;
+8. pour une clé existante avec une demande différente, lève `NotificationIdempotencyConflictException` sans modifier l’existant ;
+9. pour une nouvelle demande acceptée, planifie la notification Laravel native après commit et retourne `Accepted` décrivant les distributions persistées.
 
-Les domaines producteurs ne manipulent jamais directement les classes Laravel Notification, Mail ou les jobs internes.
+Les domaines producteurs ne manipulent jamais directement les classes Laravel Notification, Mail, les jobs internes ou les modèles du registre.
 
 ## 3. Canaux publics et correspondance interne
 
@@ -67,9 +78,9 @@ Le canal `internal` utilise le système natif Laravel Notifications et son stock
 - résolution du `User` par `NotificationRecipientResolver` à partir de `NotificationRecipientData::$userId` ;
 - notification native `NotificationMessage` envoyée au modèle `User` via sa relation `Notifiable::notifications()` ;
 - canal Laravel `database` uniquement ;
-- aucun chiffrement ni registre technique parallèle n’est introduit au LOT 2.
+- le contenu de la colonne native `data` est chiffré par `EncryptedDatabaseNotification` et `EncryptedPayloadCast` ; la lecture via `$user->notifications()` restitue un tableau déchiffré transparent.
 
-La migration native `database/migrations/2026_12_19_000001_create_notifications_table.php` crée la table `notifications` standard Laravel (`id` UUID, `type`, relation polymorphe `notifiable`, `data`, `read_at`, timestamps).
+La migration native `database/migrations/2026_12_19_000001_create_notifications_table.php` crée la table `notifications` standard Laravel (`id` UUID, `type`, relation polymorphe `notifiable`, `data`, `read_at`, timestamps). Les colonnes techniques `type`, `notifiable_type`, `notifiable_id`, `read_at` restent lisibles par Laravel pour assurer la relation et l’isolation ; le titre, le corps, le libellé et l’URL d’action sont chiffrés dans `data`.
 
 ### 4.1 Contenu stocké
 
@@ -86,7 +97,7 @@ La colonne `type` contient le type technique public de la demande (`Notification
 
 Aucune métadonnée arbitraire, aucune adresse e-mail, aucune clé d’idempotence et aucun identifiant producteur ne sont ajoutés au payload.
 
-Le contenu est stocké en texte brut. Les valeurs doivent être échappées au moment de leur affichage (par exemple avec l’échappement Blade `{{ }}`) ; le service ne produit aucun HTML interne.
+Le contenu est chiffré au stockage dans une enveloppe JSON versionnée (`c2me-notification-payload`, version 1). Le cast déchiffre à la lecture via le composant de chiffrement Laravel et refuse toute donnée corrompue ou en clair. Les valeurs restituées doivent toujours être échappées au moment de leur affichage (par exemple avec l’échappement Blade `{{ }}`) ; le service ne produit aucun HTML interne. Aucune requête SQL brute ni requête JSON sur `notifications.data` n’est autorisée pour les consommateurs : ils doivent passer par le modèle Eloquent ou une API applicative.
 
 ### 4.2 Isolation
 
@@ -111,7 +122,7 @@ L’adresse est lue sur le modèle `User`, normalisée par suppression des espac
 
 Si l’adresse est absente, vide ou invalide, la distribution est refusée avec `NotificationRecipientUnavailableException`. Le message d’erreur est générique et ne contient jamais l’adresse, l’identifiant utilisateur ou une donnée RH.
 
-La règle canonique de `NotificationRequestFingerprint::canonicalPayload()` est vérifiée avec l’adresse normalisée pour le canal `email`. Au LOT 2, cette vérification garantit la conformité de la demande ; aucune unicité ni déduplication persistante n’est encore appliquée.
+La règle canonique de `NotificationRequestFingerprint::canonicalPayload()` est vérifiée avec l’adresse normalisée pour le canal `email`. L’adresse normalisée est ensuite chiffrée dans le `recipient_payload` du registre ; elle n’est jamais stockée en clair dans le registre.
 
 ### 5.2 Présentation e-mail
 
@@ -146,7 +157,9 @@ Un producteur inconnu est rejeté avec `NotificationProducerNotAllowedException`
 - caractères autorisés : alphanumériques ASCII, `.`, `:`, `-`, `_` ;
 - commence et finit par un caractère alphanumérique.
 
-Au LOT 2, la clé est validée par le DTO mais aucune unicité persistante `(producer, idempotency_key)` n’est encore appliquée : deux demandes identiques restent deux distributions distinctes. `NotificationIdempotencyConflictException` et `NotificationRequestOutcome::Existing` ne sont pas encore produits par le service.
+La clé brute n’est jamais stockée dans le registre. Le service calcule un HMAC-SHA-256 déterministe avec une sous-clé HKDF dédiée et stocke uniquement `idempotency_key_hash` dans `notification_requests`. L’unicité SQL porte sur `(producer, idempotency_key_hash)`. La clé brute ne doit apparaître ni dans les colonnes, ni dans les résultats, ni dans les exceptions ou les logs.
+
+Une demande identique au sens de la représentation canonique retourne `NotificationRequestOutcome::Existing` avec les identifiants persistés et ne déclenche aucune nouvelle distribution. Une clé existante pour un contenu, un destinataire, un type ou des canaux différents lève `NotificationIdempotencyConflictException` sans modifier la demande existante. Le détail du registre et de la dérivation HMAC figure aux sections 13 et suivantes.
 
 ### 6.2 Type de notification
 
@@ -192,42 +205,42 @@ Les migrations Laravel, dont `create_notifications_table`, doivent avoir été a
 
 ## 8. Respect des transactions et dispatch après commit
 
-La distribution est planifiée via `DB::afterCommit()` et la notification porte `ShouldQueueAfterCommit`.
+La persistance du registre et la planification de la distribution native sont séparées :
 
-- Tant que la transaction métier n’est pas validée, aucune tâche n’est mise en queue, aucune notification interne n’est écrite et aucun e-mail n’est envoyé.
-- Si la transaction métier est annulée (`rollBack()`), la distribution planifiée n’est jamais exécutée.
-- Après validation de la transaction, la notification est mise en queue et traitée selon la configuration de queue.
-- Si la mise en queue échoue après validation, l’opération métier déjà commitée n’est pas annulée. L’erreur est remontée sous forme d’un `RuntimeException` au message générique (`La distribution de la notification a échoué.`) sans exposer le contenu, les adresses ni les secrets de configuration.
+- la création de `notification_requests` et de `notification_distributions` est transactionnelle. Si le dispatch est appelé dans une transaction métier, Laravel utilise un savepoint ; un rollback métier annule la demande et ses distributions ;
+- une demande existante (`Existing`) ne écrit rien et n’enregistre aucun callback de mise en queue ;
+- une demande nouvelle (`Accepted`) programme la notification Laravel native via `DB::afterCommit()` et porte `ShouldQueueAfterCommit` ;
+- tant que la transaction métier n’est pas validée, aucune tâche n’est mise en queue, aucune notification interne n’est écrite et aucun e-mail n’est envoyé ;
+- si la transaction métier est annulée, le callback après commit n’est pas exécuté ;
+- après validation, la notification est mise en queue selon la configuration existante ;
+- si la mise en queue échoue après validation, l’opération métier déjà commitée n’est pas annulée. L’erreur est remontée sous forme d’un `RuntimeException` générique (`La distribution de la notification a échoué.`) sans exposer le contenu, les adresses ni les secrets.
 
-Le dispatch ne participe pas à la transaction métier : une erreur de notification ne doit pas annuler une opération déjà validée.
+Dans cette étape interne du LOT 3, la distribution native utilise encore le mécanisme de queue du LOT 2. Le job technique ne portant que l’identifiant de distribution sera introduit au sous-lot 2.
 
 ## 9. Canaux indisponibles et erreurs de distribution
 
 Avant toute acceptation, `Support\NotificationChannelAvailability` détecte les prérequis de chaque canal demandé :
 
 - **Queue commune** : configuration `queue.default` valide et utilisable. Le driver `sync` n’est autorisé qu’en environnement `testing` et est refusé hors tests pour `internal` et `email`. Pour le driver `database`, la connexion effective utilisée par Laravel (`queue.connections.<nom>.connection`, ou connexion base de données par défaut lorsqu’elle n’est pas renseignée) et la table configurée (`queue.connections.<nom>.table`) doivent exister et être accessibles sur cette connexion ; une connexion explicitement configurée absente, invalide ou inaccessible, ou une table absente, rend la queue indisponible.
-- **Chaînes de queue composites** : un driver `failover` est disponible dès qu’au moins une de ses destinations configurées est opérationnelle, récursivement pour les configurations imbriquées, conformément à `FailoverQueue` qui essaie les connexions jusqu’à la première réussie et permet le basculement vers une destination secondaire. Le driver `roundrobin` n’est pas un driver de queue supporté par Laravel 13 installé : aucun connecteur `roundrobin` n’est enregistré par `QueueServiceProvider` (il n’existe que pour les transports mail) ; une connexion de queue de driver `roundrobin` est donc considérée indisponible même si ses destinations sont valides, y compris dans une configuration imbriquée. Un `failover` contenant un `roundrobin` reste disponible s’il possède une autre destination opérationnelle.
+- **Chaînes de queue composites** : un driver `failover` est disponible dès qu’au moins une de ses destinations configurées est opérationnelle, récursivement pour les configurations imbriquées, conformément à `FailoverQueue` qui essaie les connexions jusqu’à la première réussie. Le driver `roundrobin` n’est pas un driver de queue supporté par Laravel 13 installé : aucun connecteur `roundrobin` n’est enregistré par `QueueServiceProvider` ; une connexion de queue `roundrobin` est considérée indisponible même si ses destinations sont valides, y compris imbriquée. Un `failover` contenant un `roundrobin` reste disponible s’il possède une autre destination opérationnelle.
 - **Canal interne** : connexion base de données configurée, table `notifications` accessible et présente, configuration de queue utilisable.
 - **Canal e-mail** : configuration de queue utilisable, `mail.default` désignant un mailer configuré avec un transport réellement livrant, adresse `mail.from.address` valide. Les transports `log` et `null` sont refusés ; `array` n’est accepté qu’en environnement `testing` ; `smtp` exige un hôte non vide et un port valide ; pour les mailers uniquement, les chaînes `failover`/`roundrobin` sont vérifiées récursivement.
 
-Si un canal demandé est indisponible, la demande entière est refusée avant toute mise en queue avec `NotificationChannelUnavailableException`. Le message ne cite que les valeurs publiques des canaux (`internal`, `email`) et n’expose jamais les noms de transports, hôtes, connexions, tables, détails SQL, identifiants ou mots de passe SMTP.
+Si un canal demandé est indisponible, la demande entière est refusée avant toute écriture au registre ou mise en queue avec `NotificationChannelUnavailableException`. Le message ne cite que les valeurs publiques des canaux (`internal`, `email`) et n’expose jamais les noms de transports, hôtes, connexions, tables, détails SQL, identifiants ou mots de passe SMTP.
 
-Le contrôle de disponibilité est un contrôle préalable de configuration et d’existence : il vérifie notamment la table de queue `database` sur la connexion configurée, mais ne garantit ni la disponibilité permanente du backend de queue ou du transport, ni la réussite d’une distribution ultérieure. Il distingue :
-
-- **indisponibilité de configuration** : `NotificationChannelUnavailableException`, avant acceptation ;
-- **erreur de distribution** (échec de mise en queue ou échec ultérieur du worker) : erreur technique non présentée comme un succès de livraison. Au LOT 2, aucun mécanisme de reprise métier automatique ni de suivi persistant n’est mis en place.
+Les erreurs cryptographiques, d’idempotence non vérifiable ou de registre sont des erreurs techniques : elles sont converties en `RuntimeException` à message générique, sans exposer de contenu, de clé brute, de ciphertext ni de détail SQL. `NotificationIdempotencyConflictException` reste réservée au conflit réel de contenu pour une même clé et un même producteur.
 
 ## 10. Résultat du dispatch et sémantique de livraison
 
 `dispatch()` retourne un `NotificationRequestResultData` avec :
 
-- `requestId` : UUID généré pour la demande ;
-- `outcome` : `NotificationRequestOutcome::Accepted` ;
-- `distributions` : une `NotificationDistributionData` par canal demandé, avec un identifiant UUID, le canal public, le statut `Planned`, `attempts = 0`, `createdAt` renseigné et `lastAttemptAt`/`processedAt` nuls.
+- `requestId` : UUID de la demande persistée ;
+- `outcome` : `Accepted` pour une nouvelle demande, `Existing` pour une demande identique déjà persistée ;
+- `distributions` : une `NotificationDistributionData` par canal demandé, avec identifiant UUID persisté, canal public, statut persisté (`Planned` au sous-lot 1), compteur de tentatives, dates de création, dernière tentative et traitement.
 
-Le statut `Planned` signifie que la demande a été acceptée et planifiée pour une distribution asynchrone après commit. Il ne confirme pas que le worker a traité la tâche ni que l’e-mail a été délivré au destinataire final. Les statuts `Succeeded`, `RetryPending`, `DefinitiveFailed` et `Uncertain` nécessiteront le registre technique et le suivi persistant du LOT 3 ; ils ne sont pas produits au LOT 2.
+Le statut `Planned` signifie que la demande a été acceptée et planifiée pour une distribution asynchrone après commit. Il ne confirme pas que le worker a traité la tâche ni que l’e-mail a été délivré au destinataire final. Les états `Processing`, `Succeeded`, `RetryPending`, `DefinitiveFailed` et `Uncertain` sont définis au contrat mais ne sont pas encore produits par les sous-lots 2 et 3.
 
-De même, `NotificationRequestOutcome::Existing` et `NotificationIdempotencyConflictException` ne sont pas encore émis faute de registre persistant.
+`NotificationRequestOutcome::Existing` et `NotificationIdempotencyConflictException` sont désormais produits par le service.
 
 ## 11. Confidentialité et responsabilités
 
@@ -239,36 +252,165 @@ Le service impose les garanties structurelles suivantes :
 - aucun HTML arbitraire ;
 - aucune adresse e-mail libre fournie par le domaine ;
 - destinataire logique uniquement ;
-- aucune donnée sensible destinée à être journalisée ou exposée dans les exceptions ;
+- aucune clé d’idempotence brute, aucune donnée sensible ou trace SQL dans les exceptions ou logs ;
 - contenu e-mail HTML échappé par le rendu Laravel, version texte fournie ;
-- payload interne limité aux champs du contrat de contenu.
+- payloads du registre et contenu natif chiffrés via le composant de chiffrement Laravel.
 
 Le domaine producteur reste responsable de la pertinence et de la confidentialité du contenu métier, ainsi que de la légitimité métier du destinataire. Le service ne contrôle pas les règles métier d’autorisation et ne doit pas recevoir de données médicales, bancaires, salariales ou confidentielles dans les notifications générales.
 
-## 12. Limites du LOT 2
+## 12. Limites actuelles du sous-lot 1
 
-- Aucun registre SQL technique des distributions.
-- Aucune persistance des identifiants de demande/distribution ni des statuts réels de traitement.
-- Aucune idempotence persistante, aucune unicité `(producer, idempotency_key)`, aucune gestion de `Existing` ou de conflit.
-- Aucun chiffrement persistant des contenus ou des adresses e-mail.
-- Aucun suivi persistant de l’état `Uncertain`, aucun retry métier, aucune reprise automatique, aucune réconciliation des distributions orphelines.
-- Aucune commande d’administration de reprise.
+- Aucune revendication atomique, aucun historique `notification_attempts` ni exécution par job technique minimal.
+- Aucun passage réel à `Processing`, `Succeeded`, `RetryPending`, `DefinitiveFailed` ou `Uncertain`.
+- Aucune reprise automatique, aucun backoff, aucune réconciliation, aucune réclamation de revendication expirée.
+- Aucune commande Artisan d’exploitation, aucune purge automatique.
 - Aucun centre de notifications, aucune interface Filament/Livewire de consultation, aucune préférence utilisateur.
-- Le contenu des tâches en queue reste celui du mécanisme natif Laravel ; l’exploitation doit protéger la file et les journaux selon les règles de sécurité de l’infrastructure existante.
-- Le contrôle de disponibilité ne garantit pas la disponibilité permanente du backend de queue ni du transport ; un échec du worker SMTP ou de la queue est traité par les mécanismes Laravel (jobs échoués), sans stratégie métier de reprise au LOT 2.
+- Le contenu des tâches en queue reste celui du mécanisme natif Laravel dans cette étape interne transitoire ; le sous-lot 2 devra supprimer les contenus sensibles du payload de job.
+- Les tests SQLite valident la logique fonctionnelle et les contraintes, mais ne constituent pas une preuve de concurrence multi-processus MySQL/MariaDB ; ces tests sont prévus au sous-lot 5.
 
-## 13. Périmètre reporté au LOT 3
+## 13. Registre technique persistant
 
-Les responsabilités suivantes sont réservées au LOT 3 et ne sont pas implémentées ici :
+La migration `2026_12_19_000002_create_notification_requests_table.php` crée `notification_requests` :
 
-- registre SQL technique dédié et migrations associées ;
-- chiffrement persistant des contenus et des adresses e-mail ;
-- idempotence persistante et unicité `(producer, idempotency_key)` ;
-- gestion des conflits d’idempotence et `NotificationRequestOutcome::Existing` ;
-- suivi persistant des distributions, y compris les états `Uncertain` ;
-- reprise automatique des distributions échouées et réconciliation des distributions orphelines ;
-- commandes d’administration de reprise.
+- `id` UUID clé primaire ;
+- `producer` ;
+- `idempotency_key_hash` (HMAC-SHA-256 hexadécimal de 64 caractères) ;
+- `fingerprint` (HMAC-SHA-256 hexadécimal) ;
+- `key_id` (identifiant non secret de la clé maîtresse dérivée) ;
+- `notification_type` ;
+- `recipient_payload` et `content_payload` chiffrés ;
+- timestamps.
 
-### Rotation de `APP_KEY`
+Contrainte : `UNIQUE(producer, idempotency_key_hash)`. Index de rétention sur `created_at`. Aucune clé étrangère vers `users`.
 
-L’empreinte HMAC de `NotificationRequestFingerprint::forRequest()` et les futurs payloads/adresses chiffrés dépendront de `APP_KEY`. Une rotation rendra les données existantes indéchiffrables et les empreintes non reproductibles. Au LOT 2, aucune donnée n’est persistée dans un registre et aucune rotation automatique n’est prévue ; la procédure d’exploitation devra être précisée avec le LOT 3.
+La migration `2026_12_19_000003_create_notification_distributions_table.php` crée `notification_distributions` :
+
+- `id` UUID clé primaire ;
+- `notification_request_id` référence `notification_requests.id` avec `ON DELETE RESTRICT` ;
+- `channel`, `position`, `status`, `attempt_count`, `last_attempt_at`, `processed_at`, timestamps ;
+- `UNIQUE(notification_request_id, channel)` ;
+- index sur `status` et `created_at`.
+
+Les statuts et canaux sont stockés en `varchar` extensible et castés vers les enums applicatifs, sans `ENUM` SQL rigide. Les tables `notification_attempts` et `notification_reconciliations` seront ajoutées aux sous-lots 2 et 3.
+
+## 14. Chiffrement des payloads
+
+### 14.1 Registre
+
+`NotificationPayloadCipher` utilise exclusivement le composant de chiffrement Laravel (`APP_KEY`, `APP_PREVIOUS_KEYS`, cipher configuré) et produit une enveloppe JSON versionnée :
+
+```json
+{
+  "format": "c2me-notification-payload",
+  "version": 1,
+  "ciphertext": "..."
+}
+```
+
+Les données chiffrées dans le registre sont :
+
+- le destinataire logique, son identifiant utilisateur et l’adresse e-mail normalisée lorsqu’elle est nécessaire au canal e-mail ;
+- le titre, le corps, le libellé et l’URL d’action.
+
+Les colonnes techniques restent en clair : identifiants UUID, producteur, hash de clé d’idempotence, empreinte, `key_id`, type de notification, canal, statut et dates. Aucune clé d’idempotence brute, adresse e-mail ou payload de contenu n’est stocké en clair dans le registre.
+
+Une donnée corrompue, une enveloppe invalide ou un déchiffrement impossible échoue en mode fermé avec un message générique, sans jamais modifier la donnée stockée.
+
+### 14.2 Notifications natives
+
+`User::notifications()` utilise `EncryptedDatabaseNotification`, qui étend `DatabaseNotification` et remplace le cast de `data` par `EncryptedPayloadCast`. Le canal Laravel `database` écrit donc une enveloppe chiffrée, et `$notification->data` restitue un tableau déchiffré. `readNotifications()`, `unreadNotifications()`, `markAsRead()` et `markAsUnread()` restent compatibles ; marquer comme lu ou non lu ne réécrit pas le ciphertext.
+
+La migration `2026_12_19_000004_encrypt_existing_notification_payloads.php` transforme les lignes existantes via `NotificationNativePayloadMigrator` :
+
+- préflight complet : toutes les lignes doivent être soit une enveloppe valide déchiffrable, soit un JSON tableau legacy valide ;
+- écriture uniquement après validation complète, dans une transaction unique ;
+- une ligne invalide ou une erreur SQL annule tout et laisse les lignes inchangées ;
+- les lignes déjà chiffrées valides sont ignorées ;
+- le rollback vérifie d’abord que toutes les lignes sont déchiffrables avec les clés disponibles, puis restaure le JSON en transaction ; sans clé précédente ou en cas de corruption, il échoue sans écraser les données ;
+- le cast runtime n’accepte que les enveloppes chiffrées, sans repli plaintext.
+
+Procédure de déploiement : arrêter les workers/passer en maintenance, sauvegarder la base, exécuter la migration avant reprise du trafic, puis redémarrer les processus.
+
+## 15. Dérivation HMAC et rotation des clés
+
+### 15.1 Dérivation
+
+La clé maîtresse est `APP_KEY` décodée selon la règle Laravel (`base64:` retiré et décodé), complétée par les clés de `APP_PREVIOUS_KEYS`. Aucune clé n’est stockée en base.
+
+Deux sous-clés HKDF-SHA-256 de 32 octets sont dérivées :
+
+```text
+K_empreinte  = HKDF-SHA-256(clé_maître, sel "RH-C2ME-NOTIFICATIONS/v1", info "request-fingerprint")
+K_idempotence = HKDF-SHA-256(clé_maître, sel "RH-C2ME-NOTIFICATIONS/v1", info "idempotency-key-hash")
+```
+
+Puis :
+
+```text
+fingerprint = HMAC-SHA-256(K_empreinte, JSON canonique de la demande)
+idempotency_key_hash = HMAC-SHA-256(K_idempotence, clé d’idempotence brute)
+key_id = SHA-256("RH-C2ME-NOTIFICATIONS/v1/key-id" | clé_maître)
+```
+
+`key_id` est non secret et stocké avec la demande.
+
+### 15.2 Recherche et vérification historiques
+
+Pour chaque demande entrante, le service calcule les `idempotency_key_hash` candidats pour la clé courante et toutes les clés précédentes. S’il trouve une demande, il utilise le `key_id` stocké pour recalculer l’empreinte historique avec la sous-clé correspondante et compare avec `hash_equals()`.
+
+Si une clé nécessaire manque ou si le producteur possède des demandes créées avec un `key_id` absent du trousseau, la vérification échoue en mode fermé (`RuntimeException` générique, jamais un faux conflit).
+
+### 15.3 Procédure de rotation
+
+1. Arrêter producteurs et workers ou passer en maintenance pour empêcher une fenêtre de clés mixtes.
+2. Définir la nouvelle `APP_KEY`.
+3. Placer les anciennes clés dans `APP_PREVIOUS_KEYS`.
+4. Vider les caches de configuration.
+5. Redémarrer tous les processus PHP-FPM et workers avec le même trousseau.
+6. Reprendre les traitements.
+7. Conserver les clés précédentes pendant la rétention des demandes/tentatives et jusqu’à résolution des distributions `uncertain`.
+
+La perte de `APP_KEY` et de toutes les clés précédentes rend les payloads et notifications natives indéchiffrables et la vérification d’idempotence impossible. Le service échoue en mode fermé sans contournement.
+
+## 16. Idempotence et conflits d’insertion
+
+### 16.1 Comportements
+
+- **Nouvelle demande** : création atomique de la demande et des distributions, retour `Accepted`, mise en queue après commit uniquement.
+- **Demande identique** : même producteur, même clé et même représentation canonique (destinataire, type, canaux triés, contenu), retour `Existing` avec les mêmes identifiants persistés, sans écriture ni nouvelle mise en queue.
+- **Conflit** : même producteur, même clé et contenu différent, `NotificationIdempotencyConflictException`, registre existant inchangé.
+- **Producteurs distincts** : la contrainte porte sur le couple producteur / hash, la même clé brute est autorisée pour deux producteurs.
+
+La représentation canonique n’inclut pas la clé brute ; le hash de clé est stocké séparément. Une rotation de clé ne modifie jamais une demande existante.
+
+### 16.2 Concurrence SQL
+
+La création s’appuie sur la contrainte unique SQL, pas seulement sur une pré-vérification applicative :
+
+- une recherche par hashes candidats permet de retrouver une demande historique créée avec une clé précédente ;
+- sinon l’insertion demande + distributions s’exécute dans `DB::transaction()` ;
+- une `UniqueConstraintViolationException` annule la transaction ou le savepoint, puis le service relit la demande par ses hashes candidats avec `lockForUpdate()` dans une transaction valide ;
+- la clé et l’empreinte sont alors vérifiées, puis `Existing` ou conflit est retourné ;
+- les autres erreurs SQL, deadlocks ou timeouts sont convertis en `RuntimeException` générique, sans fuite de bindings, et ne sont jamais classés en conflit ;
+- les transactions métier englobantes restent utilisables après rollback du savepoint.
+
+MySQL, MariaDB et SQLite reconnaissent tous la violation d’unicité comme `UniqueConstraintViolationException` dans Laravel 13. Les garanties de concurrence réelle entre processus seront vérifiées sur MySQL/MariaDB au sous-lot 5 ; SQLite ne sert qu’aux tests fonctionnels.
+
+## 17. Exceptions
+
+Exceptions publiques existantes :
+
+- `InvalidNotificationRequestException` ;
+- `NotificationProducerNotAllowedException` ;
+- `NotificationRecipientUnavailableException` ;
+- `NotificationChannelUnavailableException` ;
+- `NotificationIdempotencyConflictException`.
+
+Aucune nouvelle exception publique n’est ajoutée. Les défaillances cryptographiques, de vérification d’empreinte ou de registre sont classées en interne (`NotificationCryptographicException`) puis exposées uniquement comme `RuntimeException` générique, afin de ne pas multiplier le contrat public ni confondre une indisponibilité d’infrastructure avec un conflit métier.
+
+## 18. Périmètre des sous-lots suivants
+
+- **Sous-lot 2** : revendication atomique, `notification_attempts`, job technique minimal ne sérialisant que l’identifiant de distribution, transitions de traitement.
+- **Sous-lot 3** : classification des erreurs, reprises/backoff, `uncertain`, `notification_reconciliations`.
+- **Sous-lot 4** : commandes Artisan d’exploitation, autorisations et audit, purge contrôlée selon rétention configurable (12 mois par défaut, incertaines conservées jusqu’à résolution), ré-encryption opérationnelle.
+- **Sous-lot 5** : tests multi-processus MySQL/MariaDB, documentation finale, vérifications CI PHP 8.4/8.5 et audit final.

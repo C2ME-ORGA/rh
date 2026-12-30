@@ -22,6 +22,8 @@ abstract class NotificationDeliveryTestCase extends TestCase
 {
     use RefreshDatabase;
 
+    private static int $requestSequence = 0;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -50,7 +52,7 @@ abstract class NotificationDeliveryTestCase extends TestCase
         int $userId,
         array $channels = [NotificationChannel::Internal],
         string $producer = 'employees',
-        string $idempotencyKey = 'request-0001',
+        ?string $idempotencyKey = null,
         string $notificationType = 'employees.contract_expiring',
         string $title = 'Titre de la notification',
         string $body = 'Corps de la notification',
@@ -59,7 +61,7 @@ abstract class NotificationDeliveryTestCase extends TestCase
     ): NotificationRequestData {
         return new NotificationRequestData(
             producer: new NotificationProducerData($producer),
-            idempotencyKey: $idempotencyKey,
+            idempotencyKey: $idempotencyKey ?? sprintf('request-%06d', ++self::$requestSequence),
             notificationType: $notificationType,
             recipient: new NotificationRecipientData($userId),
             channels: $channels,

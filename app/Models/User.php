@@ -6,6 +6,7 @@ namespace App\Models;
 use App\Domains\Employees\Models\Employee;
 use App\Shared\Authorization\Contracts\AuthorizationService;
 use App\Shared\Authorization\Models\Role;
+use App\Shared\Notifications\Models\EncryptedDatabaseNotification;
 use App\Support\Filament\Auth\AuditLogin;
 use App\Support\Filament\PanelAccess;
 use Database\Factories\UserFactory;
@@ -16,6 +17,7 @@ use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 
@@ -58,6 +60,14 @@ class User extends Authenticatable implements FilamentUser
     public function employee(): HasOne
     {
         return $this->hasOne(Employee::class, 'user_id');
+    }
+
+    /**
+     * @return MorphMany<EncryptedDatabaseNotification, $this>
+     */
+    public function notifications(): MorphMany
+    {
+        return $this->morphMany(EncryptedDatabaseNotification::class, 'notifiable')->latest();
     }
 
     public function canAccessPanel(Panel $panel): bool
