@@ -863,6 +863,7 @@ Actions émises :
 | `authentication.login_succeeded` | Événement `Illuminate\Auth\Events\Login` après authentification valide et accès au panneau autorisé | `user` + identifiant ; ressource `User` + identifiant | — | `source=web`, `operation=login` |
 | `authentication.login_failed` | Événement `Failed` sur identifiants invalides ou refus d’accès au panneau | `anonymous`, sans `actorId` ni ressource utilisateur | `authentication_failed` ou `authorization_denied` | `source=web`, `operation=login` |
 | `authentication.logout` | `Logout` Filament ou `CurrentDeviceLogout` d’une session invalidée par `AuthenticateSession` | `user` + identifiant ; ressource `User` + identifiant | — | `source=web`, `operation=logout` |
+| `authentication.password_reset_succeeded` | Événement `Illuminate\Auth\Events\PasswordReset` émis par le callback Filament après mise à jour du mot de passe | `user` + identifiant ; ressource `User` + identifiant | — | `source=web`, `operation=password_reset` |
 
 Garanties et limites :
 
@@ -878,7 +879,14 @@ Garanties et limites :
   retiré avant propagation de l’erreur. La session n’étant pas une transaction
   SQL, son état ne peut pas être annulé par un rollback Audit ;
 - une déconnexion déjà effective ne peut pas être annulée si l’écriture Audit
-  échoue : l’exception est propagée, la session reste déconnectée.
+  échoue : l’exception est propagée, la session reste déconnectée ;
+- la demande de récupération de mot de passe n’est jamais auditée ; seule une
+  réinitialisation réussie produit `authentication.password_reset_succeeded`,
+  sans mot de passe, hash, jeton, lien, cookie ni adresse e-mail ;
+- la page Filament de réinitialisation encadre l’opération native et l’écriture
+  Audit dans une même transaction SQL : si l’écriture Audit échoue, l’exception
+  est propagée et le mot de passe, le `remember_token` et le jeton restent
+  inchangés (jeton non consommé).
 
 ### Gestion des autorisations
 
