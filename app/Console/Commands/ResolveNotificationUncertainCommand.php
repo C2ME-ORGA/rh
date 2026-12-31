@@ -242,23 +242,11 @@ final class ResolveNotificationUncertainCommand extends Command
 
     private function parseStrictIsoDate(string $value): ?DateTimeImmutable
     {
-        $parsed = $this->parseStrictDate($value, DATE_ATOM);
+        $normalized = str_ends_with($value, 'Z')
+            ? substr($value, 0, -1).'+00:00'
+            : $value;
 
-        if ($parsed instanceof DateTimeImmutable) {
-            return $parsed;
-        }
-
-        $parsedUtc = $this->parseStrictDate($value, 'Y-m-d\TH:i:s\Z');
-
-        if (! $parsedUtc instanceof DateTimeImmutable) {
-            return null;
-        }
-
-        try {
-            return $parsedUtc->setTimezone(new DateTimeZone('UTC'));
-        } catch (Throwable) {
-            return null;
-        }
+        return $this->parseStrictDate($normalized, DATE_ATOM);
     }
 
     private function parseStrictDate(string $value, string $format): ?DateTimeImmutable

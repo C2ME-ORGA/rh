@@ -18,6 +18,7 @@ use App\Shared\Notifications\Services\NotificationDistributionFinalizer;
 use App\Shared\Notifications\Support\NotificationAttemptResult;
 use App\Shared\Notifications\Support\NotificationAttemptStatus;
 use App\Shared\Notifications\Support\NotificationFailureCategory;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
@@ -34,13 +35,21 @@ class NotificationResolutionCommandTest extends NotificationDeliveryTestCase
         ]);
     }
 
+    protected function tearDown(): void
+    {
+        Carbon::setTestNow();
+
+        parent::tearDown();
+    }
+
     /**
      * @return array{distributionId: string, attemptId: string, recipient: User}
      */
-    private function uncertainEmailDistribution(): array
-    {
+    private function uncertainEmailDistribution(
+        string $recipientEmail = 'resolve-secret-recipient@example.test',
+    ): array {
         Queue::fake();
-        $recipient = $this->createRecipient('resolve-secret-recipient@example.test');
+        $recipient = $this->createRecipient($recipientEmail);
         $result = $this->dispatch($this->request(
             userId: $recipient->id,
             channels: [NotificationChannel::Email],
@@ -294,6 +303,8 @@ class NotificationResolutionCommandTest extends NotificationDeliveryTestCase
             '2026-04-01T12:30:00',
             '2026-04-01T12:30:00+00:00extra',
             '2026-02-30T12:30:00+00:00',
+            '2026-02-30T10:30:00Z',
+            '2026-04-01T10:30Z',
             now()->addDay()->format(DATE_ATOM),
             now()->addYear()->format(DATE_ATOM),
         ] as $invalidDate) {
@@ -330,6 +341,100 @@ class NotificationResolutionCommandTest extends NotificationDeliveryTestCase
             (string) config('app.timezone'),
             $reconciliation->worker_quiescence_confirmed_at?->timezoneName,
         );
+    }
+
+    public function test_quiescence_date_accepts_z_as_utc_and_normalizes_without_changing_instant(): void
+    {
+        Carbon::setTestNow('2026-04-01T12:00:00Z');
+        $state = $this->uncertainEmailDistribution();
+        $admin = $this->technicalAdmin();
+
+        $exit = Artisan::call('notifications:resolve-uncertain', [
+            'distribution' => $state['distributionId'],
+            '--actor' => $admin->email,
+            '--decision' => 'confirmed_not_sent_retry',
+            '--justification' => 'Non-envoi confirmé.',
+            '--evidence-reference' => 'provider:ticket-z',
+            '--worker-quiescence-reference' => 'supervisor:stop:z',
+            '--worker-quiescence-confirmed-at' => '2026-04-01T10:30:00Z',
+            '--force' => true,
+            '--json' => true,
+        ]);
+
+        $this->assertSame(0, $exit, Artisan::output());
+        $reconciliation = NotificationReconciliation::query()
+            ->where('attempt_id', $state['attemptId'])
+            ->firstOrFail();
+        $confirmedAt = $reconciliation->worker_quiescence_confirmed_at;
+        $this->assertNotNull($confirmedAt);
+        $this->assertSame('2026-04-01 12:30:00', $confirmedAt->format('Y-m-d H:i:s'));
+        $this->assertSame((string) config('app.timezone'), $confirmedAt->timezoneName);
+        $this->assertSame('2026-04-01 10:30:00', $confirmedAt->copy()->utc()->format('Y-m-d H:i:s'));
+    }
+
+    public function test_quiescence_date_rejects_future_z_date(): void
+    {
+        Carbon::setTestNow('2026-04-01T10:00:00Z');
+        $state = $this->uncertainEmailDistribution();
+        $admin = $this->technicalAdmin();
+
+        $exit = Artisan::call('notifications:resolve-uncertain', [
+            'distribution' => $state['distributionId'],
+            '--actor' => $admin->email,
+            '--decision' => 'confirmed_not_sent_retry',
+            '--justification' => 'Non-envoi confirmé.',
+            '--evidence-reference' => 'provider:ticket-z-future',
+            '--worker-quiescence-reference' => 'supervisor:stop:z-future',
+            '--worker-quiescence-confirmed-at' => '2026-04-01T11:30:00Z',
+            '--force' => true,
+            '--json' => true,
+        ]);
+        $output = trim(Artisan::output());
+
+        $this->assertSame(2, $exit);
+        $this->assertStringContainsString('Option --worker-quiescence-confirmed-at invalide.', $output);
+        $this->assertSame(
+            NotificationDistributionStatus::Uncertain,
+            $this->distributionStatus($state['distributionId']),
+        );
+        $this->assertDatabaseCount('notification_reconciliations', 0);
+    }
+
+    public function test_quiescence_date_accepts_positive_and_negative_offsets_without_changing_instant(): void
+    {
+        Carbon::setTestNow('2026-04-02T12:00:00Z');
+        $admin = $this->technicalAdmin();
+
+        $index = 0;
+
+        foreach ([
+            '2026-04-01T12:30:00+02:00' => '2026-04-01 12:30:00',
+            '2026-04-01T05:30:00-05:00' => '2026-04-01 12:30:00',
+        ] as $input => $expectedLocal) {
+            $state = $this->uncertainEmailDistribution('resolve-offset-'.(++$index).'@example.test');
+
+            $exit = Artisan::call('notifications:resolve-uncertain', [
+                'distribution' => $state['distributionId'],
+                '--actor' => $admin->email,
+                '--decision' => 'confirmed_not_sent_retry',
+                '--justification' => 'Non-envoi confirmé.',
+                '--evidence-reference' => 'provider:ticket-offset',
+                '--worker-quiescence-reference' => 'supervisor:stop:offset',
+                '--worker-quiescence-confirmed-at' => $input,
+                '--force' => true,
+                '--json' => true,
+            ]);
+
+            $this->assertSame(0, $exit, $input.' : '.Artisan::output());
+            $reconciliation = NotificationReconciliation::query()
+                ->where('attempt_id', $state['attemptId'])
+                ->firstOrFail();
+            $confirmedAt = $reconciliation->worker_quiescence_confirmed_at;
+            $this->assertNotNull($confirmedAt, $input);
+            $this->assertSame($expectedLocal, $confirmedAt->format('Y-m-d H:i:s'), $input);
+            $this->assertSame((string) config('app.timezone'), $confirmedAt->timezoneName, $input);
+            $this->assertSame('2026-04-01 10:30:00', $confirmedAt->copy()->utc()->format('Y-m-d H:i:s'), $input);
+        }
     }
 
     public function test_confirmed_success_records_actor_and_proof_without_requeue_or_leaking_sensitive_data(): void
