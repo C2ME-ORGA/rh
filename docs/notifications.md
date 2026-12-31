@@ -692,16 +692,113 @@ Pour un non-envoi confirmé avec reprise, ajouter `--worker-quiescence-reference
 - La réserve SMTP post-marqueur (`execution_started_at` puis suspension avant écriture réseau) reste une limite intrinsèque documentée au chapitre 22 ; elle n’est pas supprimée par les commandes d’exploitation.
 - Les tests SQLite valident les commandes, les transitions et les sorties en exécution séquentielle ; le harnais multi-processus et les deadlocks InnoDB sont couverts au chapitre 26. Les résultats réels doivent être consultés pour la révision testée.
 
-## 26. Infrastructure de tests SQL réels (sous-lot 5, étapes B et C)
+## 26. Infrastructure de tests SQL réels (sous-lot 5, étapes B, C et D)
 
-L’étape B ajoute une infrastructure de validation réelle MySQL 8.4 et MariaDB 11.4 sans modifier la suite SQLite existante ; l’étape C complète cette infrastructure par des scénarios multi-processus :
+L’étape B ajoute une infrastructure de validation réelle MySQL 8.4 et MariaDB 11.4 sans modifier la suite SQLite existante ; les étapes C et D complètent cette infrastructure par des scénarios multi-processus de concurrence puis de transactions :
 
-- configurations PHPUnit dédiées `phpunit.mysql.xml` et `phpunit.mariadb.xml`, séparant `SqlIntegration` et `SqlConcurrency` ;
+- configurations PHPUnit dédiées `phpunit.mysql.xml` et `phpunit.mariadb.xml`, séparant `SqlIntegration`, `SqlConcurrency` et `SqlTransactions` ;
 - garde-fou `Tests\Support\SqlIntegration\SqlServerGuard` et préflight `tests/Support/SqlIntegration/preflight.php` vérifiant l’extension `pdo_mysql`, la connexion, la base dédiée `rh_c2me_test`, le moteur réel et la version majeure.mineure attendue ;
 - tests d’intégration couvrant migrations, tables, index, clés étrangères restrictives, contraintes uniques, contraintes `CHECK`, relations, stockage chiffré `notifications.data`, rollback/ré-application des migrations de résilience et de réconciliation, backfill legacy de `000006` et chiffrement/restauration de `000004` ;
 - job GitHub Actions `sql-integration` sur la matrice PHP 8.4/8.5 × MySQL 8.4/MariaDB 11.4, avec services SQL isolés et healthchecks, en conservant les jobs SQLite `quality`.
-- harnais multi-processus C-01 à C-16 ajouté pour les processus PHP et connexions SQL indépendants ; il n’utilise ni Redis ni table SQL de coordination.
+- harnais multi-processus C-01 à C-16 et D-01 à D-16 ajouté pour les processus PHP et connexions SQL indépendants ; il n’utilise ni Redis ni table SQL de coordination.
 
 Le harnais couvre les courses de claim et d’idempotence, la maintenance/résolution, les réservations de dispatch, le fencing, les interruptions contrôlées et la récupération après erreur SQL. C-11 vérifie un deadlock InnoDB par le code 1213 ; C-12 contrôle un verrouillage croisé entre maintenances, son rollback et la reprise cohérente. Le service de maintenance masque l’exception SQL sous-jacente : C-12 ne prétend donc pas vérifier le code serveur. Les tests n’annulent pas un appel SMTP déjà commencé et ne valident pas de transport SMTP réel.
 
-Procédures locales, variables d’environnement, commandes et constats détaillés sur les migrations `000004` et `000006` : [`docs/sql-integration-tests.md`](sql-integration-tests.md).
+L’étape D ajoute la suite séparée `tests/Integration/Notifications/Transactions` (`SqlTransactions`) décrite au chapitre 27. Procédures locales, variables d’environnement, commandes et constats détaillés sur les migrations `000004` et `000006` : [`docs/sql-integration-tests.md`](sql-integration-tests.md).
+
+## 27. Transactions, verrous et deadlocks réels (sous-lot 5, étape D)
+
+### 27.1 Cartographie transactionnelle constatée
+
+La cartographie ci-dessous est issue du code réel de `App\Shared\Notifications` et des tests SQL réels exécutés sur MySQL 8.4 et MariaDB 11.4. Toutes les tables de notifications utilisées par les scénarios sont vérifiées explicitement en InnoDB par `SqlIntegration` et `SqlTransactions`.
+
+| Point d’entrée | Tables | Transaction, ordre des accès et garanties |
+|---|---|---|
+| `LaravelNotificationDispatcher::dispatch()` → `NotificationRegistry::register()` | `notification_requests`, `notification_distributions` | Prélecture sans verrou par hash de clé ; nouvelle demande dans `DB::transaction()` : `INSERT notification_requests` puis `INSERT notification_distributions` (une par canal). Contraintes uniques `(producer, idempotency_key_hash)` et `(notification_request_id, channel)`. Si la contrainte de demande est violée, la transaction ou le savepoint est annulé puis une seconde transaction relit la demande avec `SELECT ... FOR UPDATE` (`findConcurrentExisting`). Les autres erreurs sont converties en `RuntimeException` générique. La planification `afterCommit` et les jobs sont hors de la transaction du registre. |
+| `NotificationDistributionClaimer::claim()` | `notification_distributions`, `notification_attempts` | `DB::transaction()` : `SELECT ... FOR UPDATE` sur la distribution, `UPDATE` conditionnel (`status`, `attempt_count`, `claim_token IS NULL`), puis `INSERT notification_attempts`. Ordre constaté : **distribution → tentative**. Contraintes uniques `claim_token` et `(distribution_id, attempt_number)`. Toute exception est convertie en `RuntimeException` générique, sans retry. |
+| `NotificationDistributionExecutionGuard::markExecutionStarted()` | `notification_distributions`, `notification_attempts` | `DB::transaction()` : `SELECT ... FOR UPDATE` distribution puis tentative, puis `UPDATE` conditionnel de `execution_started_at`. Ordre : **distribution → tentative**. |
+| `NotificationDistributionFinalizer::markSucceeded()/markFailed()/markUncertain()` | `notification_distributions`, `notification_attempts` | `DB::transaction()` : `SELECT ... FOR UPDATE` distribution puis tentative, `UPDATE` conditionnel de la distribution puis `UPDATE` conditionnel de la tentative sous `claim_token`. Ordre : **distribution → tentative**. Les échecs de transition et les erreurs SQL remontent sous `RuntimeException` générique, sans retry. |
+| `NotificationDistributionScheduler::reservePlanned()/reserveRetry()` et `dispatchDue()` | `notification_distributions` | `DB::transaction()` par distribution : `SELECT ... FOR UPDATE`, puis `UPDATE` conditionnel de réservation (`dispatch_reserved_until`, `last_dispatched_at`, `dispatch_count + 1`). L’émission du job est hors transaction ; un échec libère la réservation par un `UPDATE` séparé. La maintenance traite les distributions une par une, sans transaction globale. |
+| `IdempotentDatabaseChannel::send()` (canal interne) | `notification_distributions`, `notification_attempts`, `notifications` | `DB::transaction()` : `SELECT ... FOR UPDATE` distribution, puis tentative, puis notification par `id`. Ordre constaté : **distribution → tentative → notification**. `INSERT notifications` avec clé primaire `id` ; une collision identique relit la ligne, une collision divergente échoue. Le canal s’exécute après la transaction du guard, sans verrou métier maintenu pendant l’exécution du processeur. |
+| `NotificationReconciliationService::resolveUncertain()` | `notification_distributions`, `notification_attempts`, `notification_reconciliations` | `DB::transaction()` : `SELECT ... FOR UPDATE` distribution, puis dernière tentative, puis mise à jour conditionnelle de la distribution, puis `SELECT ... FOR UPDATE` de la réconciliation par `attempt_id` et `INSERT`/`UPDATE` de celle-ci. Ordre : **distribution → tentative → réconciliation**. Contrainte unique `attempt_id`. `NotificationReconciliationException` est conservée pour les refus fonctionnels ; les erreurs SQL sont converties en `RuntimeException` générique. Un éventuel `scheduleRetry()` s’exécute après la transaction. |
+| `NotificationReconciliationService::reconcileStaleProcessing()` | `notification_distributions`, `notification_attempts`, `notification_reconciliations` | Sélection des identifiants sans verrou, puis une transaction par distribution : `SELECT ... FOR UPDATE` distribution, tentative `processing` la plus récente, mises à jour conditionnelles, verrouillage/vérification de la réconciliation par `attempt_id` et insertion si absente. Ordre : **distribution → tentative → réconciliation**. Un `scheduleRetry()` éventuel suit le commit. |
+| `NotificationMaintenanceService::run()/expireExhaustedRetries()` | `notification_distributions` et tables de réconciliation | Aucune transaction englobante : expiration, réconciliation puis dispatch s’exécutent séquentiellement. Chaque expiration est un `DB::transaction()` avec `UPDATE` conditionnel par distribution. Un échec dans une phase ultérieure ne remet pas en cause les transactions déjà validées ; le service masque l’erreur technique sous un message générique. |
+| `NotificationNativePayloadMigrator::transform()` | `notifications` | `DB::transaction()` : `SELECT ... FOR UPDATE` de toutes les notifications triées par `id`, puis mises à jour du payload chiffré. Erreur convertie en `RuntimeException` générique. |
+
+**Transactions englobantes des domaines producteurs** : `dispatch()` peut être appelé dans une transaction métier existante. La transaction du registre devient alors un savepoint ; un rollback métier annule la demande et ses distributions, et les callbacks `afterCommit`/`afterRollBack` ne publient rien avant le commit racine. Si la mise en queue échoue après le commit métier, l’opération métier reste validée et l’échec est signalé séparément. Les services de traitement (`claim`, `guard`, `finalizer`, `resolveUncertain`) utilisent leurs propres transactions ; le processeur n’enveloppe pas l’exécution du canal dans une transaction englobante.
+
+### 27.2 Ordres de verrouillage et relations entre transactions
+
+- Claim : distribution → tentative (INSERT).
+- Guard : distribution → tentative.
+- Finalisation : distribution → tentative.
+- Réconciliation manuelle ou stale : distribution → tentative → réconciliation.
+- Canal interne : distribution → tentative → notification.
+- Scheduler : distribution seule ; expiration : `UPDATE` conditionnel seul.
+- Aucune inversion de ces ordres n’a été constatée dans les services métier. Les inversions utilisées pour provoquer D-10 à D-13 sont **exclusivement des transactions de test dédiées** sur des lignes de `rh_c2me_test` ; elles ne modifient pas l’ordre des services.
+- Aucun retry applicatif n’a été ajouté : `DB::transaction(..., attempts)` reste à sa valeur par défaut dans les services. Les scénarios caractérisent l’erreur, le rollback et la reprise explicite par une nouvelle opération ou par les mécanismes existants.
+
+### 27.3 Architecture et scénarios D-01 à D-16
+
+La suite réutilise `ConcurrencyOrchestrator`, `WorkerProcess`, `ProcessBarrier`, `ScenarioContext`, `WorkerResult` et `WorkerEntryPoint`. Chaque worker est un processus PHP distinct avec sa propre connexion SQL ; les barrières sont des fichiers temporaires protégés par `flock`, sans Redis ni table de coordination. Les deadlocks et les pannes sont synchronisés par des barrières explicites après acquisition des verrous, sans dépendre de `sleep()` pour créer le cycle. Le timeout par processus et le timeout global du profil sont bornés. Une sonde PDO de test (`SqlStatementProbe`) installée uniquement pour les scénarios D capture les codes SQLSTATE/natifs avant qu’un service ne masque l’exception ; les rapports ne conservent ni message brut, ni binding, ni payload, ni secret.
+
+| Scénario | Objet testé | Vérifications et résultat constaté |
+|---|---|---|
+| D-01 | Deux transactions de claim sur une même distribution | Un seul claim accepté, une seule tentative `processing`, `attempt_count = 1`, aucun doublon ni réconciliation. |
+| D-02 | Claim contre finalisation | Le claim est refusé sur une distribution déjà revendiquée ; la finalisation écrit une seule transition `succeeded`, le `claim_token` n’est pas écrasé et l’historique reste unique. |
+| D-03 | Double finalisation concurrente | Une seule finalisation effective ; les autres sont fencées ; une seule référence fournisseur est persistée sur la tentative. |
+| D-04 | Maintenance contre finalisation | Une seule transition gagne ; si la finalisation gagne, aucune réconciliation n’est écrite ; si la maintenance gagne, la réconciliation est unique et cohérente, et la finalisation est fencée. |
+| D-05 | Réconciliation directe contre maintenance | Une seule transition de réconciliation, une seule ligne de réconciliation, distribution et tentative cohérentes. |
+| D-06 | Double résolution explicite du même incident | Une seule décision acceptée parmi les décisions contradictoires ; les autres sont rejetées ; une seule réconciliation est conservée et la tentative d’origine reste `uncertain`. |
+| D-07 | Deux insertions concurrentes sur la contrainte unique réelle | Une seule ligne cible persistée ; les perdants reçoivent `UniqueConstraintViolationException` (SQLSTATE `23000`, natif `1062`) ; leur ligne marqueur insérée avant l’échec est annulée par rollback, aucune distribution ni tentative partielle. |
+| D-08 | Erreur SQL après insertion de tentative, avant commit | La tentative existe dans la transaction en cours, puis une erreur de clé étrangère (`23000`/`1452`) provoque le rollback : distribution restaurée `planned`, compteur à zéro, aucune tentative orpheline. |
+| D-09 | Erreur SQL pendant une transaction modifiant une distribution | La finalisation a d’abord écrit un état intermédiaire `succeeded` dans la transaction englobante ; l’erreur de mise à jour (`22001`/`1406`, donnée trop longue) annule tout : distribution et tentative reviennent à leur état antérieur, aucun faux succès. |
+| D-10 | Deadlock InnoDB contrôlé par inversion de deux lignes de test | Les deux transactions confirment leur premier verrou à la barrière puis demandent l’autre ligne ; le moteur détecte le cycle (`40001`/`1213`), la victime est annulée, l’autre commit, et les compteurs SQL prouvent le rollback de la victime. La victime n’est pas imposée à l’avance. |
+| D-11 | Deadlock pendant le claim | La transaction de claim et un bloqueur de test inversent les ressources distribution/insertion de tentative ; le claim victime reçoit le deadlock réel (`40001`/`1213`), ne laisse ni claim ni tentative, puis un nouveau claim sur une distribution dédiée réussit. |
+| D-12 | Deadlock pendant la maintenance | Deux transactions englobantes de maintenance verrouillent distribution et tentative en ordre inverse ; le moteur détecte le deadlock (`40001`/`1213` captés par la sonde malgré le masquage du service), la victime est annulée, l’autre produit une seule réconciliation cohérente, et un nouveau cycle de maintenance traite ensuite un autre incident stale. |
+| D-13 | Deadlock pendant la réconciliation | Une résolution et un bloqueur verrouillent distribution/réconciliation en ordre inverse ; la résolution victime est annulée (`40001`/`1213`), aucune réconciliation partielle ni doublon, puis une résolution de reprise réutilise la même ligne de réconciliation. |
+| D-14 | Perte contrôlée d’une connexion SQL pendant une transaction | Seule la connexion dédiée du worker victime est tuée par `KILL CONNECTION` ; un témoin et la connexion parente restent actifs. Le commit échoue avec `HY000`/`2006` ; la mise à jour non commitée est absente en SQL, l’issue est explicitement rapportée comme rollback serveur vérifié, la connexion est rétablie et une nouvelle opération est persistée. |
+| D-15 | Lock wait timeout contrôlé | `innodb_lock_wait_timeout` est abaissé à 1 s uniquement dans la session victime ; le moteur retourne `HY000`/`1205`, la transaction et le compteur d’ancrage sont annulés, le timeout est restauré et une nouvelle transaction réussit sur la même connexion. |
+| D-16 | Reprise après rollback réel | Après le rollback réel d’un claim et la disparition de l’ancienne tentative, un nouveau claim valide sur la même distribution produit une nouvelle tentative unique et un nouveau token sur la même connexion utilisable. |
+
+Les profils STANDARD et STRESS partagent les mêmes assertions. STANDARD utilise une répétition et des processus bornés ; STRESS augmente les répétitions, le nombre de workers des scénarios de collision (D-01, D-03, D-06, D-07) et inclut les détails synthétiques des workers. Les deadlocks et pannes gardent un nombre fixe de transactions par cycle, multiplié par les répétitions en STRESS.
+
+### 27.4 Codes SQLSTATE, codes natifs et comportement de rollback observés
+
+Constats des exécutions réelles sur MySQL 8.4 et MariaDB 11.4 (mêmes codes sur les deux moteurs pour ces scénarios) :
+
+| Situation | SQLSTATE | Code natif | Trace applicative observée |
+|---|---:|---:|---|
+| Violation de contrainte unique (D-07) | `23000` | `1062` | `UniqueConstraintViolationException` (Laravel) |
+| Clé étrangère invalide après insertion (D-08, D-16) | `23000` | `1452` | `QueryException` ; rollback complet vérifié en SQL |
+| Donnée trop longue pendant une mise à jour (D-09) | `22001` | `1406` | `QueryException` ; rollback complet vérifié en SQL |
+| Deadlock InnoDB (D-10 à D-13) | `40001` | `1213` | D-10 remonte l’erreur PDO/QueryException ; D-11, D-12 et D-13 la masquent côté service, mais la sonde de test capture le code moteur avant conversion |
+| Perte de connexion au commit (D-14) | `HY000` | `2006` | `PDOException` remontée par `PDO::commit()` ; transaction non acquittée, rollback serveur confirmé par lecture SQL |
+| Lock wait timeout (D-15) | `HY000` | `1205` | `QueryException` après expiration du délai de session |
+
+Le classifieur de test utilise prioritairement SQLSTATE et code natif ; les messages bruts ne sont pas conservés dans les rapports. Les catégories distinguent deadlock, lock wait timeout, violation unique, perte de connexion, erreur SQL en transaction, erreur pendant le commit et erreur après commit au résultat indéterminé. D-14 ne prétend pas observer un commit dont l’accusé serait perdu après envoi : la connexion est tuée avant l’appel au commit, le serveur annule la transaction non commitée et l’absence de la mise à jour est vérifiée en SQL. Si l’accusé d’un commit déjà envoyé était perdu, le résultat serait classé comme indéterminé et une réconciliation serait nécessaire.
+
+### 27.5 Différences MySQL 8.4 / MariaDB 11.4 et limites
+
+- Les codes SQLSTATE/natifs observés sont identiques pour les collisions, les deadlocks, le timeout de verrouillage et la perte de connexion testés. Les messages natifs peuvent différer et ne servent pas de base de classification.
+- Le choix de la victime d’un deadlock n’est pas garanti identique entre moteurs. D-10 ne l’impose pas ; les scénarios D-11 et D-13 placent volontairement le travail de test le plus lourd dans la transaction bloqueuse pour que la transaction métier soit la victime dans les exécutions contrôlées, et D-12 accepte l’une ou l’autre transaction comme victime.
+- Le timeout de verrouillage D-15 est réglé par `SET SESSION innodb_lock_wait_timeout` sur la seule connexion victime, puis restauré ; le serveur partagé n’est ni arrêté ni reconfiguré globalement.
+- D-14 tue uniquement la connexion SQL dédiée du worker victime avec `KILL CONNECTION` depuis la connexion parente ; les sessions du témoin et du parent restent ouvertes et sont vérifiées. D-14 ne valide pas un transport SMTP réel et ne prétend pas qu’un arrêt de processus annule un envoi réseau déjà commencé.
+- Les tests D ne supposent ni Redis ni table SQL de coordination ; les barrières sont temporaires et supprimées à la fin du scénario. Les temps de lock wait/timeout sont bornés par le profil et les workers sont arrêtés en cas d’échec de synchronisation.
+- Le harnais ne remplace pas une validation de production : il démontre les transactions sur MySQL 8.4 et MariaDB 11.4 avec InnoDB, dans la base dédiée `rh_c2me_test`, sans preuve de livraison SMTP réelle ni de disponibilité opérationnelle d’un serveur de production.
+
+### 27.6 Commandes STANDARD et STRESS
+
+Depuis `docs/sql-integration-tests.md` (préflight, tests simples, concurrence et transactions) :
+
+```powershell
+$env:SQL_CONCURRENCY_PROFILE = 'standard'
+vendor\bin\pest --configuration=phpunit.mysql.xml --testsuite=SqlTransactions --do-not-cache-result
+vendor\bin\pest --configuration=phpunit.mariadb.xml --testsuite=SqlTransactions --do-not-cache-result
+
+$env:SQL_CONCURRENCY_PROFILE = 'stress'
+vendor\bin\pest --configuration=phpunit.mysql.xml --testsuite=SqlTransactions --do-not-cache-result
+vendor\bin\pest --configuration=phpunit.mariadb.xml --testsuite=SqlTransactions --do-not-cache-result
+```
+
+Le profil STANDARD est exécuté en CI dans le job `sql-integration` après `SqlConcurrency`. Le profil STRESS reste local ou manuel ; il utilise les variables bornées communes `SQL_CONCURRENCY_*` décrites dans [`docs/sql-integration-tests.md`](sql-integration-tests.md).

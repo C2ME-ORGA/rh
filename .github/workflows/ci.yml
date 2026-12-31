@@ -163,3 +163,8 @@ jobs:
         env:
           SQL_CONCURRENCY_PROFILE: standard
         run: vendor/bin/pest --configuration="phpunit.${{ matrix.engine }}.xml" --testsuite=SqlConcurrency --do-not-cache-result
+
+      - name: Exécuter le profil STANDARD des transactions SQL
+        env:
+          SQL_CONCURRENCY_PROFILE: standard
+        run: vendor/bin/pest --configuration="phpunit.${{ matrix.engine }}.xml" --testsuite=SqlTransactions --do-not-cache-result

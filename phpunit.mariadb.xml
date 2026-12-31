@@ -8,9 +8,13 @@
         <testsuite name="SqlIntegration">
             <directory>tests/Integration</directory>
             <exclude>tests/Integration/Notifications/Concurrency</exclude>
+            <exclude>tests/Integration/Notifications/Transactions</exclude>
         </testsuite>
         <testsuite name="SqlConcurrency">
             <directory>tests/Integration/Notifications/Concurrency</directory>
+        </testsuite>
+        <testsuite name="SqlTransactions">
+            <directory>tests/Integration/Notifications/Transactions</directory>
         </testsuite>
     </testsuites>
     <source>

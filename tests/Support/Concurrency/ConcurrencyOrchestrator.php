@@ -241,9 +241,13 @@ final class ConcurrencyOrchestrator
             $report['workers'] = $reportedWorkers;
         }
 
+        $prefix = str_starts_with($this->context->scenarioCode, 'D-')
+            ? '[SQL-TRANSACTION]'
+            : '[SQL-CONCURRENCY]';
+
         fwrite(
             STDOUT,
-            '[SQL-CONCURRENCY] '.json_encode(
+            $prefix.' '.json_encode(
                 $report,
                 JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE,
             ).PHP_EOL,
