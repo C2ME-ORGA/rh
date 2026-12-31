@@ -44,4 +44,18 @@ return [
         'reservation_seconds' => 900,
     ],
 
+    'operations' => [
+        'status_cache_store' => env('NOTIFICATIONS_OPERATIONS_CACHE_STORE'),
+        'last_maintenance_cache_key' => 'notifications:maintenance:last_cycle',
+        'schedule_lock_store' => env('NOTIFICATIONS_SCHEDULE_LOCK_STORE'),
+        'schedule_on_one_server' => (bool) env('NOTIFICATIONS_SCHEDULE_ON_ONE_SERVER', false),
+        'schedule_overlap_expires_minutes' => (int) env('NOTIFICATIONS_SCHEDULE_OVERLAP_EXPIRES_MINUTES', 10),
+    ],
+
+    'schedule' => [
+        'enabled' => (bool) env('NOTIFICATIONS_SCHEDULE_ENABLED', true),
+        'maintenance_cron' => env('NOTIFICATIONS_SCHEDULE_MAINTENANCE_CRON', '* * * * *'),
+        'status_cron' => env('NOTIFICATIONS_SCHEDULE_STATUS_CRON', '*/15 * * * *'),
+    ],
+
 ];

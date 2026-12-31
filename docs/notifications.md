@@ -1,6 +1,6 @@
 # Notifications — service transverse
 
-> **Périmètre RC-246 — LOT 2 et LOT 3 sous-lots 1, 2 et 3** : distribution effective des canaux publics `internal` et `email`, registre SQL chiffré, idempotence persistante, revendications avec claim token, historique `notification_attempts`, classification des erreurs, retry borné et persistant, canal interne idempotent, traitement des états `uncertain` et réconciliation persistante. Les commandes Artisan, le scheduler d’exploitation, la purge et la ré-encryption restent à livrer au sous-lot 4 du LOT 3.
+> **Périmètre RC-246 — LOT 2 et LOT 3 sous-lots 1 à 4** : distribution effective des canaux publics `internal` et `email`, registre SQL chiffré, idempotence persistante, revendications avec claim token, historique `notification_attempts`, classification des erreurs, retry borné et persistant, canal interne idempotent, traitement des états `uncertain`, réconciliation persistante, commandes Artisan d’exploitation, planification Laravel et diagnostic technique. La purge, la ré-encryption opérationnelle et l’interface graphique ne sont pas livrées par ce sous-lot.
 
 ## 1. Objet
 
@@ -26,8 +26,11 @@ Les responsabilités sont séparées ainsi :
 | `Services\NotificationRetryPolicy` | Politique bornée et jitter déterministe |
 | `Services\NotificationDistributionScheduler` | Réservation atomique de dispatch et récupération des jobs manquants |
 | `Services\NotificationReconciliationService` | Détection stale, réconciliation interne et résolution explicite des `uncertain` |
-| `Services\NotificationMaintenanceService` | Maintenance bornée : expiration, réconciliation, dispatch dû |
-| `Jobs\ProcessNotificationMaintenance` | Point d’entrée de maintenance pour le sous-lot 4 |
+| `Services\NotificationMaintenanceService` | Maintenance bornée : expiration, réconciliation, dispatch dû et trace du dernier cycle |
+| `Services\NotificationOperationalStatusService` | Synthèse technique en lecture seule et trace best-effort du dernier cycle de maintenance |
+| `Support\NotificationSchedule` | Planification Laravel sans doublon, verrouillage anti-chevauchement et protection distribuée optionnelle |
+| `Console\Commands\*` | Commandes Artisan d’exploitation, de diagnostic et de résolution explicite sécurisée |
+| `Jobs\ProcessNotificationMaintenance` | Job technique de maintenance déléguant au service existant |
 | `Channels\IdempotentDatabaseChannel` | Canal Laravel `database` idempotent basé sur `attemptId` et chiffré |
 | `Models\EncryptedDatabaseNotification` | Modèle natif Laravel avec `data` chiffré au stockage |
 | `Casts\EncryptedPayloadCast` | Cast Eloquent chiffrant/déchiffrant la colonne native `data` |
@@ -278,9 +281,9 @@ Le service impose les garanties structurelles suivantes :
 
 Le domaine producteur reste responsable de la pertinence et de la confidentialité du contenu métier, ainsi que de la légitimité métier du destinataire. Le service ne contrôle pas les règles métier d’autorisation et ne doit pas recevoir de données médicales, bancaires, salariales ou confidentielles dans les notifications générales.
 
-## 12. Limites actuelles du sous-lot 3
+## 12. Limites actuelles
 
-- Aucune commande Artisan d’exploitation, aucun scheduler d’exploitation, aucune purge automatique : le sous-lot 3 fournit les services et le job de maintenance, leur intégration opérationnelle appartient au sous-lot 4.
+- Les commandes Artisan d’exploitation et le scheduler sont livrés au sous-lot 4 et documentés à la section 25. Aucune purge automatique, aucune ré-encryption opérationnelle et aucun historique d’audit dédié ne sont livrés par ce sous-lot.
 - Aucun centre de notifications, aucune interface Filament/Livewire de consultation, aucune préférence utilisateur.
 - Le fencing par claim token protège les écritures en base, mais ne peut pas annuler un appel SMTP déjà commencé ni un worker suspendu avant l’écriture réseau ; une distribution e-mail `uncertain` n’est jamais réémise automatiquement.
 - L’application ne peut pas prouver seule la quiescence d’un processus externe ; `confirmed_not_sent` exige une attestation de quiescence tracée.
@@ -566,5 +569,117 @@ Le timeout effectif du worker ne doit pas interrompre prématurément le job ; `
 
 ## 24. Périmètre des sous-lots suivants
 
-- **Sous-lot 4** : commandes Artisan d’exploitation, autorisations et audit, purge contrôlée selon rétention configurable (12 mois par défaut, incertaines conservées jusqu’à résolution), ré-encryption opérationnelle, branchement du scheduler de maintenance.
-- **Sous-lot 5** : tests multi-processus MySQL/MariaDB, documentation finale, vérifications CI PHP 8.4/8.5 et audit final.
+- **Sous-lot 4** : commandes Artisan d’exploitation, planification Laravel, maintenance contrôlée, diagnostic technique, résolution explicite sécurisée et documentation d’exploitation. La purge, la ré-encryption opérationnelle et les interfaces graphiques ne font pas partie du périmètre livré.
+- **Sous-lot 5** : tests multi-processus MySQL/MariaDB, concurrence réelle, deadlocks InnoDB, migrations MySQL/MariaDB, documentation finale, vérifications CI PHP 8.4/8.5 et audit final.
+
+## 25. Exploitation opérationnelle (sous-lot 4)
+
+### 25.1 Commandes Artisan
+
+Les commandes sont enregistrées par `NotificationServiceProvider` et réutilisent exclusivement les services applicatifs existants. Elles sont réservées aux processus CLI autorisés ; aucune route web ni interface graphique ne les expose.
+
+| Commande | Options | Responsabilité | Codes de sortie |
+|---|---|---|---|
+| `notifications:maintenance` | `--limit=N`, `--json` | Exécute le cycle complet `NotificationMaintenanceService::run()` : expiration des retries, réconciliation stale et dispatch dû. Enregistre la date du dernier cycle réussi. | `0` succès, `1` erreur technique, `2` option invalide |
+| `notifications:dispatch-due` | `--limit=N`, `--json` | Réexpédie les distributions `planned` ou `retry_pending` éligibles via `NotificationDistributionScheduler::dispatchDue()`. | `0` succès, `1` erreur technique, `2` option invalide |
+| `notifications:expire-retries` | `--limit=N`, `--json` | Expire les distributions `retry_pending` ayant atteint le budget de tentatives ou l’âge maximal via `NotificationMaintenanceService::expireExhaustedRetries()`. | `0` succès, `1` erreur technique, `2` option invalide |
+| `notifications:reconcile` | `--limit=N`, `--json` | Exécute uniquement la réconciliation automatique des distributions `processing` bloquées via `NotificationReconciliationService::reconcileStaleProcessing()`. Ne résout jamais un état `uncertain` et ne réémet jamais un e-mail `uncertain`. | `0` succès, `1` erreur technique, `2` option invalide |
+| `notifications:status` | `--json` | Affiche une synthèse technique en lecture seule du registre, des distributions, des tentatives, des retards, des distributions stale et de la date du dernier cycle de maintenance. | `0` diagnostic réussi, `1` erreur technique |
+| `notifications:resolve-uncertain` | `distribution` (argument UUID), `--actor=`, `--decision=`, `--justification=`, `--evidence-reference=`, `--worker-quiescence-reference=`, `--worker-quiescence-confirmed-at=`, `--force`, `--json` | Enregistre une résolution explicite d’une distribution `uncertain` via `NotificationReconciliationService::resolveUncertain()`. L’acteur doit être un utilisateur existant portant le rôle système `technical_admin`. | `0` succès, `1` refus fonctionnel ou technique, `2` paramètre invalide |
+
+`--limit` doit être un entier strictement positif ; il borne le nombre d’éléments traités par phase. Sans option, la valeur de configuration `notifications.reconciliation.batch_size` est utilisée. Les erreurs techniques sont converties en messages génériques : aucune sortie ne contient d’exception SQL, de bindings, de table, de contenu, d’adresse e-mail, de payload déchiffré, de secret ou de clé.
+
+`--json` produit une enveloppe `{"status":"success",...}` ou `{"status":"error","error":"..."}` exploitable par un script. Les erreurs de paramètre retournent le code `2`, les erreurs techniques ou refus fonctionnels le code `1`.
+
+### 25.2 Planification Laravel
+
+Le scheduler natif est enregistré par `NotificationSchedule` lorsque `Schedule` est résolue. La planification par défaut est volontairement sans doublon : `notifications:maintenance` englobe déjà le dispatch dû, l’expiration des retries et la réconciliation stale.
+
+| Tâche planifiée | Fréquence par défaut | Options de configuration |
+|---|---|---|
+| `notifications:maintenance` | Toutes les minutes (`* * * * *`) | `NOTIFICATIONS_SCHEDULE_MAINTENANCE_CRON` |
+| `notifications:status` | Toutes les 15 minutes (`*/15 * * * *`) | `NOTIFICATIONS_SCHEDULE_STATUS_CRON` |
+
+Les commandes dédiées `notifications:dispatch-due`, `notifications:expire-retries` et `notifications:reconcile` ne sont pas planifiées en parallèle : leur exécution est couverte par le cycle complet de maintenance toutes les minutes, ce qui satisfait ou dépasse les cibles de 5 minutes sans double traitement. Elles restent disponibles pour une intervention ciblée manuelle.
+
+- `NOTIFICATIONS_SCHEDULE_ENABLED=false` désactive l’enregistrement des tâches.
+- Chaque tâche utilise `withoutOverlapping()` avec une expiration configurable via `NOTIFICATIONS_SCHEDULE_OVERLAP_EXPIRES_MINUTES` (10 minutes par défaut).
+- `NOTIFICATIONS_SCHEDULE_LOCK_STORE` permet de désigner un store de cache partagé explicitement configuré (`redis`, `database`, `memcached` ou `dynamodb`). Sans store partagé explicitement configuré, `withoutOverlapping()` s’appuie sur le store de cache par défaut et ne protège que les workers partageant ce store.
+- `NOTIFICATIONS_SCHEDULE_ON_ONE_SERVER=true` n’active `onOneServer()` que si `NOTIFICATIONS_SCHEDULE_LOCK_STORE` désigne un store partagé valide parmi les drivers ci-dessus. Sinon la protection distribuée est ignorée et le comportement reste limité au verrouillage local ou au store par défaut. Aucun Redis supplémentaire n’est imposé par le code ; le store doit être choisi et opéré selon l’infrastructure existante.
+- Les tests SQLite ne démontrent pas le verrouillage distribué réel : celui-ci dépend du store de cache partagé effectivement déployé et reste à valider en exploitation multi-serveurs.
+
+Prérequis d’exploitation : un cron système ou un service équivalent doit exécuter `php artisan schedule:run` toutes les minutes (ou `php artisan schedule:work` en environnement adapté), les workers de queue doivent consommer la connexion configurée, les migrations doivent être appliquées et si `onOneServer()` est activé, le store de cache partagé doit être atteignable par tous les serveurs.
+
+### 25.3 Diagnostic `notifications:status`
+
+La commande retourne uniquement des compteurs et des dates techniques :
+
+- nombre de demandes (`notification_requests`) et de tentatives (`notification_attempts`) ;
+- nombre de distributions par état (`planned`, `processing`, `succeeded`, `retry_pending`, `definitive_failed`, `uncertain`) ;
+- nombre de distributions en retard : `retry_pending` dont `next_attempt_at` est null ou échu, ou `planned` plus ancienne que `stale_after_seconds` sans réservation de dispatch active ;
+- nombre de distributions stale : `processing` dont une tentative `processing` vérifie `COALESCE(execution_started_at, started_at) <= now - stale_after_seconds` ;
+- nombre de distributions `uncertain` ;
+- date ISO 8601 du dernier cycle de maintenance réussi si la trace est disponible.
+
+La date du dernier cycle est stockée de façon best-effort dans le cache sous la clé `notifications:maintenance:last_cycle` (store optionnel `NOTIFICATIONS_OPERATIONS_CACHE_STORE`). Une indisponibilité de ce cache optionnel rend uniquement la date indisponible sans faire échouer le diagnostic. La commande ne lit jamais les payloads, les contenus, les adresses e-mail ou les secrets.
+
+### 25.4 États, maintenance et réconciliation
+
+- `planned` sans job : réexpédition contrôlée par `NotificationDistributionScheduler` après expiration de la réservation de dispatch.
+- `retry_pending` échu : nouvelle tentative selon `NotificationRetryPolicy` et le budget/âge maximal ; expiration terminale vers `definitive_failed` avec nettoyage de `dispatch_reserved_until`.
+- `processing` non terminé : détection stale et traitement automatique selon les règles des sections 18 à 21. Un e-mail déjà marqué `execution_started_at` devient `uncertain`, sans renvoi automatique ; un canal interne est vérifié sous verrou et preuve.
+- `uncertain` : aucune réémission automatique. Seule une résolution explicite via `notifications:resolve-uncertain` ou `NotificationReconciliationService::resolveUncertain()` peut enregistrer une décision motivée et prouvée.
+- `succeeded` et `definitive_failed` : aucune reprise automatique.
+
+La résolution manuelle respecte les décisions existantes : `confirmed_succeeded` exige une preuve, `confirmed_not_sent_retry` et `confirmed_not_sent_terminal` exigent en plus une preuve de quiescence et sa date, `keep_uncertain` conserve l’état sans renvoi. Les transitions, `claim_token`, budget de tentatives, âge maximal, historique des tentatives et historique des réconciliations restent inchangés et ne peuvent pas être contournés par une mise à jour directe du statut. Aucune commande ne permet de supprimer l’historique ni de forcer arbitrairement un succès sans justification et preuve.
+
+### 25.5 Sécurité des opérations
+
+- Les commandes CLI sont destinées aux processus système et administrateurs techniques disposant d’un accès serveur autorisé ; aucune opération n’est exposée par une route applicative.
+- `notifications:resolve-uncertain` vérifie côté serveur que l’acteur déclaré existe et possède le rôle système `technical_admin` via le service d’autorisation existant. Aucun second système de permissions n’est créé. L’option `--force` supprime uniquement la confirmation interactive ; elle ne contourne ni le contrôle de rôle, ni les validations de preuve, ni la transaction du service.
+- Sans `--force`, la résolution exige une confirmation interactive et refuse une exécution non interactive.
+- Les sorties CLI, JSON et les journaux n’exposent ni payload, ni contenu déchiffré, ni adresse e-mail, ni justification ou preuve d’exploitation, ni SQL/bindings, ni secret ou `APP_KEY`.
+- Opérations interdites : mise à jour directe des statuts de distribution, suppression de tentatives ou de réconciliations, réémission automatique d’un e-mail `uncertain`, résolution sans preuve de quiescence lorsqu’elle est requise, exposition de données déchiffrées ou de secrets dans les sorties.
+
+### 25.6 Exemples d’exploitation
+
+```bash
+# Cycle complet manuel borné à 100 éléments par phase
+php artisan notifications:maintenance --limit=100
+
+# Sortie JSON pour supervision
+php artisan notifications:maintenance --json
+
+# Réexpédition ciblée des distributions dont le job est manquant
+php artisan notifications:dispatch-due --limit=100 --json
+
+# Expiration ciblée des retries échus
+php artisan notifications:expire-retries --limit=100
+
+# Réconciliation automatique des distributions bloquées, sans traiter les uncertain
+php artisan notifications:reconcile --limit=100 --json
+
+# Synthèse technique pour tableau de bord d'exploitation
+php artisan notifications:status
+php artisan notifications:status --json
+
+# Résolution explicite d'un e-mail incertain après preuve externe
+php artisan notifications:resolve-uncertain 00000000-0000-4000-8000-000000000000 \
+  --actor=admin@example.test \
+  --decision=confirmed_succeeded \
+  --justification="Accusé fournisseur vérifié manuellement" \
+  --evidence-reference=provider:ticket-123
+```
+
+Pour un non-envoi confirmé avec reprise, ajouter `--worker-quiescence-reference=...` et `--worker-quiescence-confirmed-at=...` en format ISO 8601. En environnement non interactif autorisé, ajouter `--force` après validation de l’acteur et des preuves. Exemple de planification système :
+
+```cron
+* * * * * cd /chemin/application && php artisan schedule:run >> /dev/null 2>&1
+```
+
+### 25.7 Limites connues du sous-lot 4
+
+- Aucune purge, ré-encryption opérationnelle, interface Filament/Livewire ou tableau de bord graphique.
+- Le verrouillage distribué du scheduler dépend d’un store de cache partagé configuré et exploité ; il n’est pas prouvé par les tests SQLite.
+- La réserve SMTP post-marqueur (`execution_started_at` puis suspension avant écriture réseau) reste une limite intrinsèque documentée au chapitre 22 ; elle n’est pas supprimée par les commandes d’exploitation.
+- Les tests SQLite valident les commandes, les transitions et les sorties en exécution séquentielle ; la concurrence multi-processus MySQL/MariaDB, les deadlocks InnoDB et les migrations MySQL/MariaDB restent à valider au sous-lot 5.

@@ -19,6 +19,7 @@ final class NotificationMaintenanceService
         private readonly NotificationDistributionScheduler $scheduler,
         private readonly NotificationReconciliationService $reconciliationService,
         private readonly NotificationRetryPolicy $retryPolicy,
+        private readonly NotificationOperationalStatusService $operationalStatus,
     ) {}
 
     /**
@@ -29,11 +30,15 @@ final class NotificationMaintenanceService
         try {
             $limit ??= max(1, (int) config('notifications.reconciliation.batch_size', 100));
 
-            return [
+            $result = [
                 'expired' => $this->expireExhaustedRetries($limit),
                 'reconciled' => $this->reconciliationService->reconcileStaleProcessing($limit),
                 'dispatched' => $this->scheduler->dispatchDue($limit),
             ];
+
+            $this->operationalStatus->recordMaintenanceCycle();
+
+            return $result;
         } catch (Throwable) {
             throw new RuntimeException(self::UNAVAILABLE_MESSAGE);
         }
