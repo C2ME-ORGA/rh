@@ -20,8 +20,11 @@ use App\Shared\Notifications\Support\NotificationExecutionResult;
 use App\Shared\Notifications\Support\NotificationPayloadCipher;
 use App\Shared\Notifications\Support\NotificationPreparedDelivery;
 use App\Shared\Notifications\Support\NotificationProcessingException;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Symfony\Component\Mime\Email;
 
@@ -167,6 +170,56 @@ class NotificationInternalIdempotencyTest extends NotificationDeliveryTestCase
         $this->assertSame('employees.other_type', $stored->type);
         $this->assertSame('Autre titre', $stored->data['title']);
         $this->assertSame($existing->id, $stored->id);
+    }
+
+    public function test_collision_on_another_unique_index_is_not_recovered_as_idempotency(): void
+    {
+        Schema::table('notifications', function (Blueprint $table): void {
+            $table->unique('type');
+        });
+
+        try {
+            $state = $this->claimedInternalDistribution();
+            $foreignId = (string) Str::uuid();
+            EncryptedDatabaseNotification::query()->create([
+                'id' => $foreignId,
+                'type' => 'employees.contract_expiring',
+                'notifiable_type' => $state['recipient']->getMorphClass(),
+                'notifiable_id' => $state['recipient']->getKey(),
+                'data' => [
+                    'title' => 'Notification étrangère',
+                    'body' => 'Contenu étranger',
+                    'action_label' => null,
+                    'action_url' => null,
+                ],
+                'read_at' => null,
+            ]);
+
+            try {
+                $this->app->make(NotificationChannelExecutor::class)->execute(
+                    $state['claim'],
+                    $state['prepared'],
+                );
+                $this->fail('Une collision sur un autre index unique ne doit pas être récupérée.');
+            } catch (UniqueConstraintViolationException $exception) {
+                $this->assertSame(['type'], $exception->columns);
+                $this->assertNull($exception->index);
+            }
+
+            $this->assertDatabaseCount('notifications', 1);
+            $this->assertSame(
+                $foreignId,
+                DB::table('notifications')->value('id'),
+            );
+            $this->assertSame(
+                NotificationDistributionStatus::Processing,
+                NotificationDistribution::query()->findOrFail($state['distributionId'])->status,
+            );
+        } finally {
+            Schema::table('notifications', function (Blueprint $table): void {
+                $table->dropUnique(['type']);
+            });
+        }
     }
 
     public function test_invalid_claim_token_prevents_internal_channel_insertion(): void

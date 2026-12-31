@@ -70,25 +70,26 @@ final class IdempotentDatabaseChannel extends DatabaseChannel
                 throw NotificationProcessingException::executionFenced();
             }
 
-            $existing = EncryptedDatabaseNotification::query()->whereKey($id)->lockForUpdate()->first();
-
-            if ($existing instanceof EncryptedDatabaseNotification) {
-                $this->assertExistingMatches($existing, $notifiable, $payload);
-
-                return $existing;
-            }
-
             try {
-                return EncryptedDatabaseNotification::query()->create([
-                    'id' => $id,
-                    'type' => $payload['type'],
-                    'notifiable_type' => $notifiable->getMorphClass(),
-                    'notifiable_id' => $notifiable->getKey(),
-                    'data' => $payload['data'],
-                    'read_at' => $payload['read_at'],
-                ]);
-            } catch (UniqueConstraintViolationException) {
-                $existing = EncryptedDatabaseNotification::query()->whereKey($id)->first();
+                return DB::transaction(function () use ($notifiable, $payload, $id): EncryptedDatabaseNotification {
+                    return EncryptedDatabaseNotification::query()->create([
+                        'id' => $id,
+                        'type' => $payload['type'],
+                        'notifiable_type' => $notifiable->getMorphClass(),
+                        'notifiable_id' => $notifiable->getKey(),
+                        'data' => $payload['data'],
+                        'read_at' => $payload['read_at'],
+                    ]);
+                });
+            } catch (UniqueConstraintViolationException $exception) {
+                if (! $this->isExpectedPrimaryKeyCollision($exception)) {
+                    throw $exception;
+                }
+
+                $existing = EncryptedDatabaseNotification::query()
+                    ->whereKey($id)
+                    ->sharedLock()
+                    ->first();
 
                 if (! $existing instanceof EncryptedDatabaseNotification) {
                     throw NotificationProcessingException::idempotencyConflict();
@@ -99,6 +100,15 @@ final class IdempotentDatabaseChannel extends DatabaseChannel
                 return $existing;
             }
         });
+    }
+
+    private function isExpectedPrimaryKeyCollision(UniqueConstraintViolationException $exception): bool
+    {
+        return match (DB::connection()->getDriverName()) {
+            'mysql', 'mariadb' => $exception->index === 'PRIMARY',
+            'sqlite' => $exception->columns === ['id'],
+            default => false,
+        };
     }
 
     /**
