@@ -156,5 +156,10 @@ jobs:
       - name: Vérifier le moteur et la version SQL attendus
         run: php tests/Support/SqlIntegration/preflight.php
 
-      - name: Exécuter les tests d'intégration SQL
-        run: vendor/bin/pest --configuration="phpunit.${{ matrix.engine }}.xml" --do-not-cache-result
+      - name: Exécuter les tests SQL d'intégration simples
+        run: vendor/bin/pest --configuration="phpunit.${{ matrix.engine }}.xml" --testsuite=SqlIntegration --do-not-cache-result
+
+      - name: Exécuter le profil STANDARD de concurrence SQL
+        env:
+          SQL_CONCURRENCY_PROFILE: standard
+        run: vendor/bin/pest --configuration="phpunit.${{ matrix.engine }}.xml" --testsuite=SqlConcurrency --do-not-cache-result

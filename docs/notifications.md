@@ -1,6 +1,6 @@
 # Notifications — service transverse
 
-> **Périmètre RC-246 — LOT 2 et LOT 3 sous-lots 1 à 4** : distribution effective des canaux publics `internal` et `email`, registre SQL chiffré, idempotence persistante, revendications avec claim token, historique `notification_attempts`, classification des erreurs, retry borné et persistant, canal interne idempotent, traitement des états `uncertain`, réconciliation persistante, commandes Artisan d’exploitation, planification Laravel et diagnostic technique. La purge, la ré-encryption opérationnelle et l’interface graphique ne sont pas livrées par ce sous-lot.
+> **Périmètre RC-246 — LOT 2 et LOT 3 sous-lots 1 à 5** : distribution effective des canaux publics `internal` et `email`, registre SQL chiffré, idempotence persistante, revendications avec claim token, historique `notification_attempts`, classification des erreurs, retry borné et persistant, canal interne idempotent, traitement des états `uncertain`, réconciliation persistante, commandes Artisan d’exploitation, planification Laravel, diagnostic technique et harnais de concurrence MySQL/MariaDB. La purge, la ré-encryption opérationnelle et l’interface graphique ne sont pas livrées par ce périmètre.
 
 ## 1. Objet
 
@@ -289,7 +289,7 @@ Le domaine producteur reste responsable de la pertinence et de la confidentialit
 - L’application ne peut pas prouver seule la quiescence d’un processus externe ; `confirmed_not_sent` exige une attestation de quiescence tracée.
 - Aucune API de consultation de statut fournisseur n’est installée ou configurée : un e-mail ambigu reste `uncertain` sans preuve externe.
 - `succeeded` ne prouve jamais la livraison effective dans la boîte du destinataire.
-- Les tests SQLite valident la logique fonctionnelle, les transitions et les contraintes en exécution séquentielle ; ils ne constituent pas une preuve de concurrence multi-processus MySQL/MariaDB. Ces tests réels sont prévus au sous-lot 5.
+- Les tests SQLite valident la logique fonctionnelle, les transitions et les contraintes en exécution séquentielle ; ils ne constituent pas une preuve de concurrence multi-processus MySQL/MariaDB. Le harnais C-01 à C-16 dédié à MySQL 8.4/MariaDB 11.4 est documenté au chapitre 26 ; les résultats effectifs dépendent de la révision exécutée.
 
 ## 13. Registre technique persistant
 
@@ -450,7 +450,7 @@ La création s’appuie sur la contrainte unique SQL, pas seulement sur une pré
 - les autres erreurs SQL, deadlocks ou timeouts sont convertis en `RuntimeException` générique, sans fuite de bindings, et ne sont jamais classés en conflit ;
 - les transactions métier englobantes restent utilisables après rollback du savepoint.
 
-MySQL, MariaDB et SQLite reconnaissent tous la violation d’unicité comme `UniqueConstraintViolationException` dans Laravel 13. Les garanties de concurrence réelle entre processus seront vérifiées sur MySQL/MariaDB au sous-lot 5 ; SQLite ne sert qu’aux tests fonctionnels.
+MySQL, MariaDB et SQLite reconnaissent tous la violation d’unicité comme `UniqueConstraintViolationException` dans Laravel 13. Le harnais multi-processus du sous-lot 5 vérifie les courses d’idempotence sur MySQL 8.4 et MariaDB 11.4 ; SQLite ne sert qu’aux tests fonctionnels et ne démontre pas les garanties de concurrence réelle.
 
 ## 17. Exceptions
 
@@ -570,7 +570,7 @@ Le timeout effectif du worker ne doit pas interrompre prématurément le job ; `
 ## 24. Périmètre des sous-lots suivants
 
 - **Sous-lot 4** : commandes Artisan d’exploitation, planification Laravel, maintenance contrôlée, diagnostic technique, résolution explicite sécurisée et documentation d’exploitation. La purge, la ré-encryption opérationnelle et les interfaces graphiques ne font pas partie du périmètre livré.
-- **Sous-lot 5** : tests multi-processus MySQL/MariaDB, concurrence réelle, deadlocks InnoDB, migrations MySQL/MariaDB, documentation finale, vérifications CI PHP 8.4/8.5 et audit final.
+- **Sous-lot 5** : le harnais multi-processus MySQL/MariaDB, les courses de concurrence, le deadlock InnoDB contrôlé, la documentation et l’exécution séquentielle dans la matrice CI PHP 8.4/8.5 sont couverts par `tests/Integration/Notifications/Concurrency` et [`docs/sql-integration-tests.md`](sql-integration-tests.md). Les migrations restent inchangées. Les résultats réels doivent être consultés dans les rapports CI de la révision concernée.
 
 ## 25. Exploitation opérationnelle (sous-lot 4)
 
@@ -607,6 +607,7 @@ Les commandes dédiées `notifications:dispatch-due`, `notifications:expire-retr
 - `NOTIFICATIONS_SCHEDULE_ENABLED=false` désactive l’enregistrement des tâches.
 - Chaque tâche utilise `withoutOverlapping()` avec une expiration configurable via `NOTIFICATIONS_SCHEDULE_OVERLAP_EXPIRES_MINUTES` (10 minutes par défaut, entier strictement positif validé au chargement de la configuration). Une valeur d’environnement invalide fait échouer le chargement ; une valeur runtime corrompue retombe sur 10 minutes. Le mutex Laravel n’est pas renouvelé automatiquement pendant une exécution : si un cycle de maintenance dépasse l’expiration configurée, une seconde exécution peut démarrer. Il faut donc dimensionner cette expiration au-dessus du temps maximal observé d’un cycle (en tenant compte de `--limit` et de `max_batch_size`), surveiller la durée réelle et ne jamais considérer le mutex scheduler comme l’unique protection des données : les verrous et mises à jour atomiques des services métier restent la protection transactionnelle.
 - `NOTIFICATIONS_SCHEDULE_LOCK_STORE` permet de désigner un store de cache partagé explicitement configuré (`redis`, `database`, `memcached` ou `dynamodb`). Sans store partagé explicitement configuré, `withoutOverlapping()` s’appuie sur le store de cache par défaut et ne protège que les workers partageant ce store.
+
 - `NOTIFICATIONS_SCHEDULE_ON_ONE_SERVER=true` n’active `onOneServer()` que si `NOTIFICATIONS_SCHEDULE_LOCK_STORE` désigne un store partagé valide parmi les drivers ci-dessus. Sinon la protection distribuée est ignorée et le comportement reste limité au verrouillage local ou au store par défaut. Aucun Redis supplémentaire n’est imposé par le code ; le store doit être choisi et opéré selon l’infrastructure existante.
 - Si le store partagé configuré est indisponible, les opérations de verrouillage peuvent échouer et empêcher la planification protégée : la disponibilité du store doit être supervisée. Aucune validation multi-processus réelle ni bascule automatique vers un mode non protégé n’est implémentée.
 - Les tests SQLite et le cache `array` valident la configuration, l’expiration déclarée et le verrouillage local séquentiel ; ils ne démontrent pas le verrouillage distribué réel, qui dépend du store de cache partagé effectivement déployé et reste à valider en exploitation multi-serveurs.
@@ -689,15 +690,18 @@ Pour un non-envoi confirmé avec reprise, ajouter `--worker-quiescence-reference
 - Le verrouillage distribué du scheduler dépend d’un store de cache partagé configuré et exploité ; il n’est pas prouvé par les tests SQLite. Le mutex `withoutOverlapping()` expire sans renouvellement automatique et peut laisser chevaucher une maintenance anormalement longue ; les protections atomiques métier restent nécessaires.
 - La revalidation d’autorisation précède immédiatement l’appel au service mais n’est pas incluse dans la transaction de réconciliation ; une révocation dans cette fenêtre résiduelle très courte n’est pas interceptée sans modifier le contrat du sous-lot 3.
 - La réserve SMTP post-marqueur (`execution_started_at` puis suspension avant écriture réseau) reste une limite intrinsèque documentée au chapitre 22 ; elle n’est pas supprimée par les commandes d’exploitation.
-- Les tests SQLite valident les commandes, les transitions et les sorties en exécution séquentielle ; la concurrence multi-processus MySQL/MariaDB, les deadlocks InnoDB et les migrations MySQL/MariaDB restent à valider au sous-lot 5.
+- Les tests SQLite valident les commandes, les transitions et les sorties en exécution séquentielle ; le harnais multi-processus et les deadlocks InnoDB sont couverts au chapitre 26. Les résultats réels doivent être consultés pour la révision testée.
 
-## 26. Infrastructure de tests SQL réels (sous-lot 5, étape B)
+## 26. Infrastructure de tests SQL réels (sous-lot 5, étapes B et C)
 
-L’étape B ajoute une infrastructure de validation réelle MySQL 8.4 et MariaDB 11.4 sans modifier la suite SQLite existante :
+L’étape B ajoute une infrastructure de validation réelle MySQL 8.4 et MariaDB 11.4 sans modifier la suite SQLite existante ; l’étape C complète cette infrastructure par des scénarios multi-processus :
 
-- configurations PHPUnit dédiées `phpunit.mysql.xml` et `phpunit.mariadb.xml`, ciblant `tests/Integration` ;
+- configurations PHPUnit dédiées `phpunit.mysql.xml` et `phpunit.mariadb.xml`, séparant `SqlIntegration` et `SqlConcurrency` ;
 - garde-fou `Tests\Support\SqlIntegration\SqlServerGuard` et préflight `tests/Support/SqlIntegration/preflight.php` vérifiant l’extension `pdo_mysql`, la connexion, la base dédiée `rh_c2me_test`, le moteur réel et la version majeure.mineure attendue ;
 - tests d’intégration couvrant migrations, tables, index, clés étrangères restrictives, contraintes uniques, contraintes `CHECK`, relations, stockage chiffré `notifications.data`, rollback/ré-application des migrations de résilience et de réconciliation, backfill legacy de `000006` et chiffrement/restauration de `000004` ;
 - job GitHub Actions `sql-integration` sur la matrice PHP 8.4/8.5 × MySQL 8.4/MariaDB 11.4, avec services SQL isolés et healthchecks, en conservant les jobs SQLite `quality`.
+- harnais multi-processus C-01 à C-16 ajouté pour les processus PHP et connexions SQL indépendants ; il n’utilise ni Redis ni table SQL de coordination.
+
+Le harnais couvre les courses de claim et d’idempotence, la maintenance/résolution, les réservations de dispatch, le fencing, les interruptions contrôlées et la récupération après erreur SQL. C-11 vérifie un deadlock InnoDB par le code 1213 ; C-12 contrôle un verrouillage croisé entre maintenances, son rollback et la reprise cohérente. Le service de maintenance masque l’exception SQL sous-jacente : C-12 ne prétend donc pas vérifier le code serveur. Les tests n’annulent pas un appel SMTP déjà commencé et ne valident pas de transport SMTP réel.
 
 Procédures locales, variables d’environnement, commandes et constats détaillés sur les migrations `000004` et `000006` : [`docs/sql-integration-tests.md`](sql-integration-tests.md).

@@ -7,6 +7,10 @@
     <testsuites>
         <testsuite name="SqlIntegration">
             <directory>tests/Integration</directory>
+            <exclude>tests/Integration/Notifications/Concurrency</exclude>
+        </testsuite>
+        <testsuite name="SqlConcurrency">
+            <directory>tests/Integration/Notifications/Concurrency</directory>
         </testsuite>
     </testsuites>
     <source>
