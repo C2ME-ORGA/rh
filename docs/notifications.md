@@ -479,7 +479,7 @@ Toutes les écritures ultérieures (marquage d’exécution, finalisation, réso
 ### 18.2 Fencing et exécution du canal
 
 - `SendNotificationDistribution` transporte uniquement `distributionId` ; il est `ShouldQueueAfterCommit`, `Tries(1)`, `MaxExceptions(1)` et `Timeout(60)`.
-- Le processeur revendique, charge et déchiffre les payloads en mémoire, puis marque atomiquement `execution_started_at` uniquement si le `claim_token` et l’état sont toujours valides.
+- Le processeur revendique, charge et déchiffre les payloads en mémoire, résout et valide le destinataire, puis marque atomiquement `execution_started_at` uniquement si le `claim_token` et l’état sont toujours valides. Le marqueur est donc posé immédiatement avant l’invocation effective du canal ; une erreur de résolution du destinataire reste une erreur pré-exécution.
 - Si le token est invalide, le canal n’est pas appelé.
 - L’exécution du canal est synchrone via `Notification::sendNow()` ; aucune transaction de verrouillage n’est maintenue pendant le rendu ou l’envoi.
 - `NotificationMessage::$id = attemptId` pour le canal interne. `IdempotentDatabaseChannel` vérifie le token et insère dans la même transaction DB via `EncryptedDatabaseNotification` et `EncryptedPayloadCast` ; une collision strictement identique est idempotente, une collision divergente est refusée.
@@ -542,7 +542,8 @@ soit `COALESCE(execution_started_at, started_at) <= cutoff`, jamais `started_at 
 - Stale avant `execution_started_at` : tentative clôturée `completed / failed / internal` (`worker_interrupted_before_execution`), distribution `retry_pending` ou `definitive_failed`, enregistrement de réconciliation système.
 - Stale après `execution_started_at`, canal interne : vérification de `notifications.id = attemptId` sous verrou ; présence → succès confirmé ; absence → non-envoi confirmé et reprise bornée ou échec terminal.
 - Stale après `execution_started_at`, canal e-mail : tentative `completed / uncertain`, distribution `uncertain`, décision `unresolved`, aucun renvoi automatique.
-- Résolutions explicites : `confirmed_succeeded` (preuve du succès contractuel), `confirmed_not_sent_retry` (preuve de non-envoi + preuve de quiescence + budget/âge), `confirmed_not_sent_terminal` (preuve de non-envoi + quiescence), `keep_uncertain`. Acteur, décision, justification, preuve et dates sont conservés dans `notification_reconciliations`. Le résultat historique de la tentative n’est jamais réécrit. L’application trace la preuve de quiescence mais ne peut pas vérifier seule l’arrêt d’un processus externe.
+- Résolutions explicites : `confirmed_succeeded` (preuve du succès contractuel), `confirmed_not_sent_retry` (preuve de non-envoi + preuve de quiescence + budget/âge), `confirmed_not_sent_terminal` (preuve de non-envoi + quiescence), `keep_uncertain`. Acteur, décision, justification, preuve et dates sont conservés dans `notification_reconciliations` ; une ligne existante n’est jamais recréée et conserve son UUID, `detected_at`, `detected_reason` et `before_status` initial. Le résultat historique de la tentative n’est jamais réécrit. L’application trace la preuve de quiescence mais ne peut pas vérifier seule l’arrêt d’un processus externe.
+- Validation des résolutions avant transaction : `actor_type` 32 caractères maximum, `actor_id` 64 caractères maximum, `evidence_reference` et `worker_quiescence_reference` 255 caractères maximum, `justification` 2 000 caractères maximum. Toute erreur SQL ou technique est convertie en exception générique sans binding ni donnée opérateur ; seules les erreurs fonctionnelles de réconciliation sont exposées via `NotificationReconciliationException`.
 
 ## 22. Limites du fencing et sémantique d’échec
 

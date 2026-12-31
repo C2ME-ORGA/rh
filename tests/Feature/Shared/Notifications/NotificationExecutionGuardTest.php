@@ -9,6 +9,8 @@ use App\Shared\Notifications\Models\NotificationDistribution;
 use App\Shared\Notifications\Services\NotificationDistributionClaimer;
 use App\Shared\Notifications\Services\NotificationDistributionExecutionGuard;
 use App\Shared\Notifications\Services\NotificationDistributionFinalizer;
+use App\Shared\Notifications\Services\NotificationReconciliationService;
+use App\Shared\Notifications\Support\NotificationAttemptResult;
 use App\Shared\Notifications\Support\NotificationAttemptStatus;
 use App\Shared\Notifications\Support\NotificationDistributionClaim;
 use Illuminate\Support\Facades\DB;
@@ -79,6 +81,54 @@ class NotificationExecutionGuardTest extends NotificationDeliveryTestCase
             NotificationAttemptStatus::Processing,
             NotificationAttempt::query()->whereKey($claim->attemptId)->firstOrFail()->status,
         );
+    }
+
+    public function test_old_worker_cannot_start_execution_after_reconciliation(): void
+    {
+        ['distributionId' => $distributionId, 'claim' => $claim] = $this->claimedDistribution();
+
+        DB::table('notification_attempts')->where('id', $claim->attemptId)->update([
+            'started_at' => now()->subHours(2),
+        ]);
+
+        $reconciled = $this->app->make(NotificationReconciliationService::class)->reconcileStaleProcessing();
+        $this->assertSame(1, $reconciled);
+
+        $distribution = NotificationDistribution::query()->findOrFail($distributionId);
+        $attempt = NotificationAttempt::query()->whereKey($claim->attemptId)->firstOrFail();
+        $this->assertSame(NotificationDistributionStatus::RetryPending, $distribution->status);
+        $this->assertNull($distribution->claim_token);
+        $this->assertSame(NotificationAttemptStatus::Completed, $attempt->status);
+        $this->assertSame(NotificationAttemptResult::Failed, $attempt->result);
+        $this->assertNull($attempt->execution_started_at);
+
+        $guard = $this->app->make(NotificationDistributionExecutionGuard::class);
+        $this->assertFalse($guard->markExecutionStarted($claim));
+        $this->assertNull(
+            NotificationAttempt::query()->whereKey($claim->attemptId)->firstOrFail()->execution_started_at,
+        );
+    }
+
+    public function test_finalizer_requires_execution_marker_without_partial_update(): void
+    {
+        ['distributionId' => $distributionId, 'claim' => $claim] = $this->claimedDistribution();
+        $originalToken = NotificationDistribution::query()->findOrFail($distributionId)->claim_token;
+
+        $finalizer = $this->app->make(NotificationDistributionFinalizer::class);
+
+        try {
+            $finalizer->markSucceeded($claim, 'reference');
+            $this->fail('Le marqueur d’exécution est requis pour confirmer un succès.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('Le traitement de la notification est indisponible.', $exception->getMessage());
+        }
+
+        $distribution = NotificationDistribution::query()->findOrFail($distributionId);
+        $attempt = NotificationAttempt::query()->whereKey($claim->attemptId)->firstOrFail();
+        $this->assertSame(NotificationDistributionStatus::Processing, $distribution->status);
+        $this->assertSame($originalToken, $distribution->claim_token);
+        $this->assertSame(NotificationAttemptStatus::Processing, $attempt->status);
+        $this->assertNull($attempt->result);
     }
 
     public function test_stale_worker_cannot_finalize_after_reconciliation_changed_distribution(): void

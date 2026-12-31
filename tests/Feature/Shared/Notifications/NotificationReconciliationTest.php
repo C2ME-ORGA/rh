@@ -17,11 +17,11 @@ use App\Shared\Notifications\Support\NotificationAttemptResult;
 use App\Shared\Notifications\Support\NotificationAttemptStatus;
 use App\Shared\Notifications\Support\NotificationFailureCategory;
 use App\Shared\Notifications\Support\NotificationReconciliationDecision;
+use App\Shared\Notifications\Support\NotificationReconciliationException;
 use App\Shared\Notifications\Support\NotificationReconciliationResolution;
 use DateTimeImmutable;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
-use InvalidArgumentException;
 use RuntimeException;
 
 class NotificationReconciliationTest extends NotificationDeliveryTestCase
@@ -108,7 +108,7 @@ class NotificationReconciliationTest extends NotificationDeliveryTestCase
             try {
                 $service->resolveUncertain($state['distributionId'], $resolution);
                 $this->fail('Une résolution incomplète doit être refusée.');
-            } catch (InvalidArgumentException) {
+            } catch (NotificationReconciliationException) {
                 $this->assertSame(
                     NotificationDistributionStatus::Uncertain,
                     NotificationDistribution::query()->findOrFail($state['distributionId'])->status,
@@ -181,7 +181,7 @@ class NotificationReconciliationTest extends NotificationDeliveryTestCase
                 evidenceReference: 'provider:ticket-456',
             ));
             $this->fail('La preuve de quiescence doit être obligatoire.');
-        } catch (InvalidArgumentException) {
+        } catch (NotificationReconciliationException) {
             $this->assertSame(
                 NotificationDistributionStatus::Uncertain,
                 NotificationDistribution::query()->findOrFail($state['distributionId'])->status,
@@ -229,7 +229,7 @@ class NotificationReconciliationTest extends NotificationDeliveryTestCase
                 evidenceReference: 'provider:ticket-777',
             ));
             $this->fail('La preuve de quiescence doit être obligatoire pour un non-envoi terminal.');
-        } catch (InvalidArgumentException) {
+        } catch (NotificationReconciliationException) {
             $this->assertSame(
                 NotificationDistributionStatus::Uncertain,
                 NotificationDistribution::query()->findOrFail($state['distributionId'])->status,
@@ -281,5 +281,86 @@ class NotificationReconciliationTest extends NotificationDeliveryTestCase
         $this->assertSame('uncertain', $reconciliation->after_status);
         $this->assertNotNull($reconciliation->resolved_at);
         Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
+    }
+
+    public function test_resolution_fields_are_validated_before_transaction(): void
+    {
+        $state = $this->uncertainEmailDistribution();
+        $service = $this->app->make(NotificationReconciliationService::class);
+
+        $invalidResolutions = [
+            new NotificationReconciliationResolution(
+                NotificationReconciliationDecision::ConfirmedSucceeded,
+                str_repeat('a', 33),
+                '42',
+                'Justification valide.',
+                'evidence',
+            ),
+            new NotificationReconciliationResolution(
+                NotificationReconciliationDecision::ConfirmedSucceeded,
+                'user',
+                str_repeat('1', 65),
+                'Justification valide.',
+                'evidence',
+            ),
+            new NotificationReconciliationResolution(
+                NotificationReconciliationDecision::ConfirmedSucceeded,
+                'user',
+                '42',
+                str_repeat('j', 2001),
+                'evidence',
+            ),
+            new NotificationReconciliationResolution(
+                NotificationReconciliationDecision::ConfirmedSucceeded,
+                'user',
+                '42',
+                'Justification valide.',
+                str_repeat('e', 256),
+            ),
+            new NotificationReconciliationResolution(
+                NotificationReconciliationDecision::ConfirmedNotSentRetry,
+                'user',
+                '42',
+                'Justification valide.',
+                'evidence',
+                str_repeat('q', 256),
+                new DateTimeImmutable('2026-04-01 12:30:00'),
+            ),
+        ];
+
+        foreach ($invalidResolutions as $resolution) {
+            try {
+                $service->resolveUncertain($state['distributionId'], $resolution);
+                $this->fail('Une résolution hors limites doit être refusée.');
+            } catch (NotificationReconciliationException $exception) {
+                $this->assertSame('La résolution de réconciliation est invalide.', $exception->getMessage());
+            }
+        }
+
+        $this->assertDatabaseCount('notification_reconciliations', 0);
+        $this->assertSame(
+            NotificationDistributionStatus::Uncertain,
+            NotificationDistribution::query()->findOrFail($state['distributionId'])->status,
+        );
+    }
+
+    public function test_resolution_accepts_documented_maximum_lengths(): void
+    {
+        $state = $this->uncertainEmailDistribution();
+        $service = $this->app->make(NotificationReconciliationService::class);
+
+        $service->resolveUncertain($state['distributionId'], new NotificationReconciliationResolution(
+            decision: NotificationReconciliationDecision::ConfirmedSucceeded,
+            actorType: str_repeat('t', 32),
+            actorId: str_repeat('i', 64),
+            justification: str_repeat('j', 2000),
+            evidenceReference: str_repeat('e', 255),
+        ));
+
+        $reconciliation = NotificationReconciliation::query()->firstOrFail();
+        $this->assertSame(32, mb_strlen((string) $reconciliation->actor_type));
+        $this->assertSame(64, mb_strlen((string) $reconciliation->actor_id));
+        $this->assertSame(2000, mb_strlen((string) $reconciliation->justification));
+        $this->assertSame(255, mb_strlen((string) $reconciliation->evidence_reference));
     }
 }

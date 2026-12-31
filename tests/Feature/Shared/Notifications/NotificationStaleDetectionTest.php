@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Enums\NotificationDistributionStatus;
 use App\Shared\Notifications\Jobs\SendNotificationDistribution;
+use App\Shared\Notifications\Models\EncryptedDatabaseNotification;
 use App\Shared\Notifications\Models\NotificationAttempt;
 use App\Shared\Notifications\Models\NotificationDistribution;
 use App\Shared\Notifications\Models\NotificationReconciliation;
@@ -15,6 +16,7 @@ use App\Shared\Notifications\Support\NotificationAttemptResult;
 use App\Shared\Notifications\Support\NotificationAttemptStatus;
 use App\Shared\Notifications\Support\NotificationFailureCategory;
 use App\Shared\Notifications\Support\NotificationReconciliationDecision;
+use App\Shared\Notifications\Support\NotificationReconciliationResolution;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
@@ -77,6 +79,27 @@ class NotificationStaleDetectionTest extends NotificationDeliveryTestCase
             'attemptId' => $claim->attemptId,
             'recipient' => $recipient,
         ];
+    }
+
+    /**
+     * @param  array{distributionId: string, attemptId: string, recipient: User}  $state
+     * @param  array<string, mixed>  $overrides
+     */
+    private function createInternalNotification(array $state, array $overrides = []): EncryptedDatabaseNotification
+    {
+        return EncryptedDatabaseNotification::query()->create(array_merge([
+            'id' => $state['attemptId'],
+            'type' => 'employees.contract_expiring',
+            'notifiable_type' => $state['recipient']->getMorphClass(),
+            'notifiable_id' => $state['recipient']->getKey(),
+            'data' => [
+                'title' => 'Titre de la notification',
+                'body' => 'Corps de la notification',
+                'action_label' => null,
+                'action_url' => null,
+            ],
+            'read_at' => null,
+        ], $overrides));
     }
 
     public function test_old_started_at_with_recent_execution_is_not_blocked(): void
@@ -221,18 +244,7 @@ class NotificationStaleDetectionTest extends NotificationDeliveryTestCase
             Carbon::parse('2026-04-01 11:00:00'),
             Carbon::parse('2026-04-01 11:01:00'),
         );
-        $now = Carbon::now();
-
-        DB::table('notifications')->insert([
-            'id' => $state['attemptId'],
-            'type' => 'employees.contract_expiring',
-            'notifiable_type' => User::class,
-            'notifiable_id' => $state['recipient']->id,
-            'data' => '{}',
-            'read_at' => null,
-            'created_at' => $now,
-            'updated_at' => $now,
-        ]);
+        $this->createInternalNotification($state);
 
         $count = $this->app->make(NotificationReconciliationService::class)->reconcileStaleProcessing();
 
@@ -248,5 +260,103 @@ class NotificationStaleDetectionTest extends NotificationDeliveryTestCase
         $this->assertSame($state['attemptId'], $attempt->provider_reference);
         $this->assertSame(NotificationReconciliationDecision::ConfirmedSucceeded, $reconciliation->decision);
         $this->assertSame('worker_interrupted_after_execution', $reconciliation->detected_reason);
+    }
+
+    public function test_internal_reconciliation_rejects_insufficient_proofs_fail_closed(): void
+    {
+        $cases = [
+            'wrong type' => function (array $state): void {
+                $this->createInternalNotification($state, ['type' => 'employees.other_type']);
+            },
+            'wrong recipient' => function (array $state): void {
+                $other = $this->createRecipient((string) Str::uuid().'@example.test');
+                $this->createInternalNotification($state, ['notifiable_id' => $other->id]);
+            },
+            'content mismatch' => function (array $state): void {
+                $this->createInternalNotification($state, [
+                    'data' => [
+                        'title' => 'Autre titre',
+                        'body' => 'Autre corps',
+                        'action_label' => null,
+                        'action_url' => null,
+                    ],
+                ]);
+            },
+            'corrupted ciphertext' => function (array $state): void {
+                $this->createInternalNotification($state);
+                DB::table('notifications')->where('id', $state['attemptId'])->update([
+                    'data' => '{"format":"c2me-notification-payload","version":1,"ciphertext":"corrupted"}',
+                ]);
+            },
+            'invalid envelope' => function (array $state): void {
+                $this->createInternalNotification($state);
+                DB::table('notifications')->where('id', $state['attemptId'])->update([
+                    'data' => 'plaintext-not-encrypted',
+                ]);
+            },
+        ];
+
+        foreach ($cases as $label => $prepareCase) {
+            $state = $this->processingDistribution(
+                NotificationChannel::Internal,
+                Carbon::parse('2026-04-01 11:00:00'),
+                Carbon::parse('2026-04-01 11:01:00'),
+            );
+            $prepareCase($state);
+
+            $count = $this->app->make(NotificationReconciliationService::class)->reconcileStaleProcessing();
+
+            $this->assertSame(1, $count, $label);
+            $distribution = NotificationDistribution::query()->findOrFail($state['distributionId']);
+            $attempt = NotificationAttempt::query()->findOrFail($state['attemptId']);
+            $reconciliation = NotificationReconciliation::query()
+                ->where('attempt_id', $state['attemptId'])
+                ->firstOrFail();
+
+            $this->assertSame(NotificationDistributionStatus::Uncertain, $distribution->status, $label);
+            $this->assertNull($distribution->next_attempt_at, $label);
+            $this->assertSame(NotificationAttemptStatus::Completed, $attempt->status, $label);
+            $this->assertSame(NotificationAttemptResult::Uncertain, $attempt->result, $label);
+            $this->assertSame(NotificationFailureCategory::Uncertain, $attempt->failure_category, $label);
+            $this->assertSame('internal_proof_invalid', $attempt->result_code, $label);
+            $this->assertSame(NotificationReconciliationDecision::Unresolved, $reconciliation->decision, $label);
+            $this->assertSame('uncertain', $reconciliation->after_status, $label);
+        }
+    }
+
+    public function test_manual_resolution_preserves_initial_detection_history_and_identifier(): void
+    {
+        $state = $this->processingDistribution(
+            NotificationChannel::Email,
+            Carbon::parse('2026-04-01 11:00:00'),
+            Carbon::parse('2026-04-01 11:01:00'),
+        );
+        $service = $this->app->make(NotificationReconciliationService::class);
+
+        $this->assertSame(1, $service->reconcileStaleProcessing());
+        $initial = NotificationReconciliation::query()->firstOrFail();
+        $initialId = $initial->id;
+        $initialDetectedAt = $initial->detected_at?->getTimestamp();
+        $initialBeforeStatus = $initial->before_status;
+        $initialReason = $initial->detected_reason;
+
+        $service->resolveUncertain($state['distributionId'], new NotificationReconciliationResolution(
+            decision: NotificationReconciliationDecision::ConfirmedSucceeded,
+            actorType: 'user',
+            actorId: '42',
+            justification: 'Succès confirmé par preuve externe.',
+            evidenceReference: 'provider:ticket-999',
+        ));
+
+        $updated = NotificationReconciliation::query()->findOrFail($initialId);
+        $this->assertSame(1, NotificationReconciliation::query()->count());
+        $this->assertSame($initialId, $updated->id);
+        $this->assertSame($initialDetectedAt, $updated->detected_at?->getTimestamp());
+        $this->assertSame($initialReason, $updated->detected_reason);
+        $this->assertSame($initialBeforeStatus, $updated->before_status);
+        $this->assertSame(NotificationDistributionStatus::Processing->value, $updated->before_status);
+        $this->assertSame('succeeded', $updated->after_status);
+        $this->assertSame(NotificationReconciliationDecision::ConfirmedSucceeded, $updated->decision);
+        $this->assertNotNull($updated->resolved_at);
     }
 }

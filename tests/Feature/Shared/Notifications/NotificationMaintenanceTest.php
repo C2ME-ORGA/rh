@@ -112,12 +112,14 @@ class NotificationMaintenanceTest extends NotificationDeliveryTestCase
             'status' => NotificationDistributionStatus::RetryPending->value,
             'attempt_count' => 8,
             'next_attempt_at' => $future,
+            'dispatch_reserved_until' => $future,
             'claim_token' => null,
         ]);
         DB::table('notification_distributions')->where('id', $expiredId)->update([
             'status' => NotificationDistributionStatus::RetryPending->value,
             'attempt_count' => 1,
             'next_attempt_at' => $future,
+            'dispatch_reserved_until' => $future,
             'claim_token' => null,
             'created_at' => Carbon::now()->subDay()->subHour(),
         ]);
@@ -129,6 +131,7 @@ class NotificationMaintenanceTest extends NotificationDeliveryTestCase
             $distribution = NotificationDistribution::query()->findOrFail($distributionId);
             $this->assertSame(NotificationDistributionStatus::DefinitiveFailed, $distribution->status);
             $this->assertNull($distribution->next_attempt_at);
+            $this->assertNull($distribution->dispatch_reserved_until);
             $this->assertNotNull($distribution->processed_at);
             $this->assertNull($distribution->claim_token);
         }

@@ -15,10 +15,10 @@ use App\Shared\Notifications\Services\NotificationDistributionExecutionGuard;
 use App\Shared\Notifications\Services\NotificationPayloadLoader;
 use App\Shared\Notifications\Support\NotificationAttemptResult;
 use App\Shared\Notifications\Support\NotificationAttemptStatus;
-use App\Shared\Notifications\Support\NotificationDecryptedPayload;
 use App\Shared\Notifications\Support\NotificationDistributionClaim;
 use App\Shared\Notifications\Support\NotificationExecutionResult;
 use App\Shared\Notifications\Support\NotificationPayloadCipher;
+use App\Shared\Notifications\Support\NotificationPreparedDelivery;
 use App\Shared\Notifications\Support\NotificationProcessingException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
@@ -42,7 +42,7 @@ class NotificationInternalIdempotencyTest extends NotificationDeliveryTestCase
      *     recipient: User,
      *     distributionId: string,
      *     claim: NotificationDistributionClaim,
-     *     payload: NotificationDecryptedPayload
+     *     prepared: NotificationPreparedDelivery
      * }
      */
     private function claimedInternalDistribution(
@@ -62,6 +62,7 @@ class NotificationInternalIdempotencyTest extends NotificationDeliveryTestCase
         $this->assertInstanceOf(NotificationDistributionClaim::class, $claim);
 
         $payload = $this->app->make(NotificationPayloadLoader::class)->load($claim);
+        $prepared = $this->app->make(NotificationChannelExecutor::class)->prepare($payload);
         $this->assertTrue(
             $this->app->make(NotificationDistributionExecutionGuard::class)->markExecutionStarted($claim),
         );
@@ -70,7 +71,7 @@ class NotificationInternalIdempotencyTest extends NotificationDeliveryTestCase
             'recipient' => $recipient,
             'distributionId' => $distributionId,
             'claim' => $claim,
-            'payload' => $payload,
+            'prepared' => $prepared,
         ];
     }
 
@@ -118,9 +119,9 @@ class NotificationInternalIdempotencyTest extends NotificationDeliveryTestCase
         $state = $this->claimedInternalDistribution();
         $executor = $this->app->make(NotificationChannelExecutor::class);
 
-        $first = $executor->execute($state['claim'], $state['payload']);
+        $first = $executor->execute($state['claim'], $state['prepared']);
         $rawAfterFirst = DB::table('notifications')->value('data');
-        $second = $executor->execute($state['claim'], $state['payload']);
+        $second = $executor->execute($state['claim'], $state['prepared']);
 
         $this->assertInstanceOf(NotificationExecutionResult::class, $first);
         $this->assertInstanceOf(NotificationExecutionResult::class, $second);
@@ -155,7 +156,7 @@ class NotificationInternalIdempotencyTest extends NotificationDeliveryTestCase
         ]);
 
         try {
-            $this->app->make(NotificationChannelExecutor::class)->execute($state['claim'], $state['payload']);
+            $this->app->make(NotificationChannelExecutor::class)->execute($state['claim'], $state['prepared']);
             $this->fail('Une collision divergente doit être refusée.');
         } catch (NotificationProcessingException $exception) {
             $this->assertSame('internal_idempotency_conflict', $exception->failureCode);
@@ -177,7 +178,7 @@ class NotificationInternalIdempotencyTest extends NotificationDeliveryTestCase
         ]);
 
         try {
-            $this->app->make(NotificationChannelExecutor::class)->execute($state['claim'], $state['payload']);
+            $this->app->make(NotificationChannelExecutor::class)->execute($state['claim'], $state['prepared']);
             $this->fail('Le canal interne ne doit pas insérer avec un token invalidé.');
         } catch (NotificationProcessingException $exception) {
             $this->assertSame(NotificationProcessingException::CODE_EXECUTION_FENCED, $exception->failureCode);

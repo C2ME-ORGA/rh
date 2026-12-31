@@ -15,6 +15,7 @@ use Illuminate\Notifications\Notification;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
 use Symfony\Component\Mailer\Exception\TransportException;
 use Symfony\Component\Mailer\Exception\UnexpectedResponseException;
 use Throwable;
@@ -162,6 +163,72 @@ class NotificationFailureHandlingTest extends NotificationDeliveryTestCase
             NotificationDistributionStatus::Uncertain,
             NotificationDistribution::query()->findOrFail($distributionId)->status,
         );
+    }
+
+    public function test_recipient_resolution_failure_before_execution_is_retryable_internal_without_execution_marker(): void
+    {
+        $recipient = $this->createRecipient('resolution-failure@example.test');
+        Queue::fake();
+
+        $result = $this->dispatch($this->request(
+            userId: $recipient->id,
+            channels: [NotificationChannel::Internal],
+        ));
+        $distributionId = $result->distributions[0]->distributionId;
+        $job = Queue::pushed(SendNotificationDistribution::class)->first();
+        $this->assertInstanceOf(SendNotificationDistribution::class, $job);
+
+        Schema::rename('users', 'users_unavailable');
+
+        $this->app->call([$job, 'handle']);
+
+        $distribution = NotificationDistribution::query()->findOrFail($distributionId);
+        $attempt = NotificationAttempt::query()->where('distribution_id', $distributionId)->firstOrFail();
+
+        $this->assertSame(NotificationDistributionStatus::RetryPending, $distribution->status);
+        $this->assertSame(1, $distribution->attempt_count);
+        $this->assertNotNull($distribution->next_attempt_at);
+        $this->assertNull($distribution->claim_token);
+        $this->assertSame(NotificationAttemptStatus::Completed, $attempt->status);
+        $this->assertSame(NotificationAttemptResult::Failed, $attempt->result);
+        $this->assertSame(NotificationFailureCategory::Internal, $attempt->failure_category);
+        $this->assertSame('persistence_failure', $attempt->result_code);
+        $this->assertNull($attempt->execution_started_at);
+        $this->assertDatabaseCount('notifications', 0);
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 2);
+    }
+
+    public function test_missing_recipient_before_execution_is_definitive_without_marker(): void
+    {
+        $recipient = $this->createRecipient('deleted-recipient@example.test');
+        Queue::fake();
+
+        $result = $this->dispatch($this->request(
+            userId: $recipient->id,
+            channels: [NotificationChannel::Email],
+        ));
+        $distributionId = $result->distributions[0]->distributionId;
+        $job = Queue::pushed(SendNotificationDistribution::class)->first();
+        $this->assertInstanceOf(SendNotificationDistribution::class, $job);
+
+        $recipient->delete();
+
+        $this->app->call([$job, 'handle']);
+
+        $distribution = NotificationDistribution::query()->findOrFail($distributionId);
+        $attempt = NotificationAttempt::query()->where('distribution_id', $distributionId)->firstOrFail();
+
+        $this->assertSame(NotificationDistributionStatus::DefinitiveFailed, $distribution->status);
+        $this->assertSame(1, $distribution->attempt_count);
+        $this->assertNull($distribution->claim_token);
+        $this->assertNotNull($distribution->processed_at);
+        $this->assertSame(NotificationAttemptStatus::Completed, $attempt->status);
+        $this->assertSame(NotificationAttemptResult::Failed, $attempt->result);
+        $this->assertSame(NotificationFailureCategory::Definitive, $attempt->failure_category);
+        $this->assertSame('recipient_unavailable', $attempt->result_code);
+        $this->assertNull($attempt->execution_started_at);
+        $this->assertSame([], $this->sentMessages());
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
     }
 
     public function test_corrupted_encrypted_payload_is_a_nonretryable_internal_failure(): void

@@ -38,6 +38,7 @@ final class NotificationDistributionProcessor
 
         try {
             $payload = $this->payloadLoader->load($claim);
+            $prepared = $this->channelExecutor->prepare($payload);
         } catch (Throwable $exception) {
             $classification = $this->classifier->classify(
                 $exception,
@@ -53,7 +54,7 @@ final class NotificationDistributionProcessor
         }
 
         try {
-            $executionResult = $this->channelExecutor->execute($claim, $payload);
+            $executionResult = $this->channelExecutor->execute($claim, $prepared);
         } catch (NotificationProcessingException $exception) {
             if ($exception->failureCode === NotificationProcessingException::CODE_EXECUTION_FENCED) {
                 return;

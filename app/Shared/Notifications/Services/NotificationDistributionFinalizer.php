@@ -18,6 +18,9 @@ use Throwable;
 
 /**
  * Finalise atomiquement une tentative et sa distribution sous claim token.
+ *
+ * L'ordre de verrouillage global est toujours :
+ * 1. notification_distributions ; 2. notification_attempts.
  */
 final class NotificationDistributionFinalizer
 {
@@ -26,6 +29,24 @@ final class NotificationDistributionFinalizer
         try {
             DB::transaction(function () use ($claim, $providerReference): void {
                 $now = now();
+                $this->lockAndValidate($claim, requireExecutionStarted: true);
+
+                $distributionUpdated = NotificationDistribution::query()
+                    ->whereKey($claim->distributionId)
+                    ->where('status', NotificationDistributionStatus::Processing->value)
+                    ->where('claim_token', $claim->claimToken)
+                    ->where('attempt_count', $claim->attemptNumber)
+                    ->update([
+                        'status' => NotificationDistributionStatus::Succeeded->value,
+                        'claim_token' => null,
+                        'next_attempt_at' => null,
+                        'processed_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+
+                if ($distributionUpdated !== 1) {
+                    throw new RuntimeException('Transition de distribution impossible.');
+                }
 
                 $attemptUpdated = NotificationAttempt::query()
                     ->whereKey($claim->attemptId)
@@ -48,23 +69,6 @@ final class NotificationDistributionFinalizer
 
                 if ($attemptUpdated !== 1) {
                     throw new RuntimeException('Transition de tentative impossible.');
-                }
-
-                $distributionUpdated = NotificationDistribution::query()
-                    ->whereKey($claim->distributionId)
-                    ->where('status', NotificationDistributionStatus::Processing->value)
-                    ->where('claim_token', $claim->claimToken)
-                    ->where('attempt_count', $claim->attemptNumber)
-                    ->update([
-                        'status' => NotificationDistributionStatus::Succeeded->value,
-                        'claim_token' => null,
-                        'next_attempt_at' => null,
-                        'processed_at' => $now,
-                        'updated_at' => $now,
-                    ]);
-
-                if ($distributionUpdated !== 1) {
-                    throw new RuntimeException('Transition de distribution impossible.');
                 }
             });
         } catch (Throwable) {
@@ -94,6 +98,27 @@ final class NotificationDistributionFinalizer
         try {
             DB::transaction(function () use ($claim, $classification, $nextAttemptAt): void {
                 $now = now();
+                $this->lockAndValidate($claim, requireExecutionStarted: false);
+                $retryPending = $nextAttemptAt !== null;
+
+                $distributionUpdated = NotificationDistribution::query()
+                    ->whereKey($claim->distributionId)
+                    ->where('status', NotificationDistributionStatus::Processing->value)
+                    ->where('claim_token', $claim->claimToken)
+                    ->where('attempt_count', $claim->attemptNumber)
+                    ->update([
+                        'status' => $retryPending
+                            ? NotificationDistributionStatus::RetryPending->value
+                            : NotificationDistributionStatus::DefinitiveFailed->value,
+                        'claim_token' => null,
+                        'next_attempt_at' => $nextAttemptAt,
+                        'processed_at' => $retryPending ? null : $now,
+                        'updated_at' => $now,
+                    ]);
+
+                if ($distributionUpdated !== 1) {
+                    throw new RuntimeException('Transition de distribution impossible.');
+                }
 
                 $attemptUpdated = NotificationAttempt::query()
                     ->whereKey($claim->attemptId)
@@ -116,27 +141,6 @@ final class NotificationDistributionFinalizer
                 if ($attemptUpdated !== 1) {
                     throw new RuntimeException('Transition de tentative impossible.');
                 }
-
-                $retryPending = $nextAttemptAt !== null;
-
-                $distributionUpdated = NotificationDistribution::query()
-                    ->whereKey($claim->distributionId)
-                    ->where('status', NotificationDistributionStatus::Processing->value)
-                    ->where('claim_token', $claim->claimToken)
-                    ->where('attempt_count', $claim->attemptNumber)
-                    ->update([
-                        'status' => $retryPending
-                            ? NotificationDistributionStatus::RetryPending->value
-                            : NotificationDistributionStatus::DefinitiveFailed->value,
-                        'claim_token' => null,
-                        'next_attempt_at' => $nextAttemptAt,
-                        'processed_at' => $retryPending ? null : $now,
-                        'updated_at' => $now,
-                    ]);
-
-                if ($distributionUpdated !== 1) {
-                    throw new RuntimeException('Transition de distribution impossible.');
-                }
             });
         } catch (Throwable) {
             throw new RuntimeException('Le traitement de la notification est indisponible.');
@@ -151,6 +155,24 @@ final class NotificationDistributionFinalizer
         try {
             DB::transaction(function () use ($claim, $resultCode, $resultMessage): void {
                 $now = now();
+                $this->lockAndValidate($claim, requireExecutionStarted: false);
+
+                $distributionUpdated = NotificationDistribution::query()
+                    ->whereKey($claim->distributionId)
+                    ->where('status', NotificationDistributionStatus::Processing->value)
+                    ->where('claim_token', $claim->claimToken)
+                    ->where('attempt_count', $claim->attemptNumber)
+                    ->update([
+                        'status' => NotificationDistributionStatus::Uncertain->value,
+                        'claim_token' => null,
+                        'next_attempt_at' => null,
+                        'processed_at' => null,
+                        'updated_at' => $now,
+                    ]);
+
+                if ($distributionUpdated !== 1) {
+                    throw new RuntimeException('Transition de distribution impossible.');
+                }
 
                 $attemptUpdated = NotificationAttempt::query()
                     ->whereKey($claim->attemptId)
@@ -173,26 +195,52 @@ final class NotificationDistributionFinalizer
                 if ($attemptUpdated !== 1) {
                     throw new RuntimeException('Transition de tentative impossible.');
                 }
-
-                $distributionUpdated = NotificationDistribution::query()
-                    ->whereKey($claim->distributionId)
-                    ->where('status', NotificationDistributionStatus::Processing->value)
-                    ->where('claim_token', $claim->claimToken)
-                    ->where('attempt_count', $claim->attemptNumber)
-                    ->update([
-                        'status' => NotificationDistributionStatus::Uncertain->value,
-                        'claim_token' => null,
-                        'next_attempt_at' => null,
-                        'processed_at' => null,
-                        'updated_at' => $now,
-                    ]);
-
-                if ($distributionUpdated !== 1) {
-                    throw new RuntimeException('Transition de distribution impossible.');
-                }
             });
         } catch (Throwable) {
             throw new RuntimeException('Le traitement de la notification est indisponible.');
         }
+    }
+
+    /**
+     * @return array{0: NotificationDistribution, 1: NotificationAttempt}
+     */
+    private function lockAndValidate(
+        NotificationDistributionClaim $claim,
+        bool $requireExecutionStarted,
+    ): array {
+        $distribution = NotificationDistribution::query()
+            ->whereKey($claim->distributionId)
+            ->lockForUpdate()
+            ->first();
+
+        if (
+            ! $distribution instanceof NotificationDistribution
+            || $distribution->status !== NotificationDistributionStatus::Processing
+            || ! is_string($distribution->claim_token)
+            || ! hash_equals($distribution->claim_token, $claim->claimToken)
+            || $distribution->attempt_count !== $claim->attemptNumber
+        ) {
+            throw new RuntimeException('Transition de distribution impossible.');
+        }
+
+        $attempt = NotificationAttempt::query()
+            ->whereKey($claim->attemptId)
+            ->lockForUpdate()
+            ->first();
+
+        if (
+            ! $attempt instanceof NotificationAttempt
+            || $attempt->distribution_id !== $claim->distributionId
+            || $attempt->attempt_number !== $claim->attemptNumber
+            || ! is_string($attempt->claim_token)
+            || ! hash_equals($attempt->claim_token, $claim->claimToken)
+            || $attempt->status !== NotificationAttemptStatus::Processing
+            || $attempt->result !== null
+            || ($requireExecutionStarted && $attempt->execution_started_at === null)
+        ) {
+            throw new RuntimeException('Transition de tentative impossible.');
+        }
+
+        return [$distribution, $attempt];
     }
 }

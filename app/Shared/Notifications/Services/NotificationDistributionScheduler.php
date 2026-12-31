@@ -46,54 +46,58 @@ final class NotificationDistributionScheduler
 
     public function dispatchDue(?int $limit = null): int
     {
-        $limit ??= max(1, (int) config('notifications.reconciliation.batch_size', 100));
-        $now = now();
+        try {
+            $limit ??= max(1, (int) config('notifications.reconciliation.batch_size', 100));
+            $now = now();
 
-        $ids = NotificationDistribution::query()
-            ->where(function ($query) use ($now): void {
-                $query->where('status', NotificationDistributionStatus::Planned->value)
-                    ->orWhere(function ($query) use ($now): void {
-                        $query->where('status', NotificationDistributionStatus::RetryPending->value)
-                            ->where('next_attempt_at', '<=', $now);
-                    });
-            })
-            ->where(function ($query) use ($now): void {
-                $query->whereNull('dispatch_reserved_until')
-                    ->orWhere('dispatch_reserved_until', '<=', $now);
-            })
-            ->orderBy('created_at')
-            ->orderBy('id')
-            ->limit($limit)
-            ->pluck('id');
+            $ids = NotificationDistribution::query()
+                ->where(function ($query) use ($now): void {
+                    $query->where('status', NotificationDistributionStatus::Planned->value)
+                        ->orWhere(function ($query) use ($now): void {
+                            $query->where('status', NotificationDistributionStatus::RetryPending->value)
+                                ->where('next_attempt_at', '<=', $now);
+                        });
+                })
+                ->where(function ($query) use ($now): void {
+                    $query->whereNull('dispatch_reserved_until')
+                        ->orWhere('dispatch_reserved_until', '<=', $now);
+                })
+                ->orderBy('created_at')
+                ->orderBy('id')
+                ->limit($limit)
+                ->pluck('id');
 
-        $dispatched = 0;
+            $dispatched = 0;
 
-        foreach ($ids as $id) {
-            $distribution = NotificationDistribution::query()->find($id);
+            foreach ($ids as $id) {
+                $distribution = NotificationDistribution::query()->find($id);
 
-            if (! $distribution instanceof NotificationDistribution) {
-                continue;
-            }
-
-            if ($distribution->status === NotificationDistributionStatus::Planned) {
-                if ($this->schedulePlanned($distribution->id)) {
-                    $dispatched++;
+                if (! $distribution instanceof NotificationDistribution) {
+                    continue;
                 }
 
-                continue;
+                if ($distribution->status === NotificationDistributionStatus::Planned) {
+                    if ($this->schedulePlanned($distribution->id)) {
+                        $dispatched++;
+                    }
+
+                    continue;
+                }
+
+                if (
+                    $distribution->status === NotificationDistributionStatus::RetryPending
+                    && $distribution->next_attempt_at !== null
+                    && $distribution->next_attempt_at->getTimestamp() <= now()->getTimestamp()
+                    && $this->scheduleRetry($distribution->id, $distribution->next_attempt_at)
+                ) {
+                    $dispatched++;
+                }
             }
 
-            if (
-                $distribution->status === NotificationDistributionStatus::RetryPending
-                && $distribution->next_attempt_at !== null
-                && $distribution->next_attempt_at->getTimestamp() <= now()->getTimestamp()
-                && $this->scheduleRetry($distribution->id, $distribution->next_attempt_at)
-            ) {
-                $dispatched++;
-            }
+            return $dispatched;
+        } catch (Throwable) {
+            throw new RuntimeException(NotificationMaintenanceService::UNAVAILABLE_MESSAGE);
         }
-
-        return $dispatched;
     }
 
     private function reservePlanned(string $distributionId): bool

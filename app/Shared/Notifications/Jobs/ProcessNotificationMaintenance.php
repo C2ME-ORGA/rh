@@ -10,6 +10,8 @@ use Illuminate\Queue\Attributes\MaxExceptions;
 use Illuminate\Queue\Attributes\Timeout;
 use Illuminate\Queue\Attributes\Tries;
 use Illuminate\Queue\InteractsWithQueue;
+use RuntimeException;
+use Throwable;
 
 #[Tries(1)]
 #[MaxExceptions(1)]
@@ -20,6 +22,10 @@ final class ProcessNotificationMaintenance implements ShouldQueue
 
     public function handle(NotificationMaintenanceService $maintenanceService): void
     {
-        $maintenanceService->run();
+        try {
+            $maintenanceService->run();
+        } catch (Throwable) {
+            throw new RuntimeException(NotificationMaintenanceService::UNAVAILABLE_MESSAGE);
+        }
     }
 }

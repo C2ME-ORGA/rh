@@ -2,12 +2,12 @@
 
 namespace App\Shared\Notifications\Services;
 
-use App\Models\User;
 use App\Shared\Notifications\Channels\NotificationMessage;
 use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Support\NotificationDecryptedPayload;
 use App\Shared\Notifications\Support\NotificationDistributionClaim;
 use App\Shared\Notifications\Support\NotificationExecutionResult;
+use App\Shared\Notifications\Support\NotificationPreparedDelivery;
 use App\Shared\Notifications\Support\NotificationRecipientResolver;
 use App\Shared\Notifications\Support\NotificationTransportTrace;
 use Illuminate\Notifications\AnonymousNotifiable;
@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\Notification;
 use RuntimeException;
 
 /**
- * Exécute le canal d'une distribution de manière synchrone dans le worker.
+ * Prépare le destinataire puis exécute le canal de manière synchrone.
  */
 final class NotificationChannelExecutor
 {
@@ -23,11 +23,18 @@ final class NotificationChannelExecutor
         private readonly NotificationRecipientResolver $recipientResolver,
     ) {}
 
+    public function prepare(NotificationDecryptedPayload $payload): NotificationPreparedDelivery
+    {
+        $recipient = $this->recipientResolver->resolveUser($payload->recipient);
+
+        return new NotificationPreparedDelivery($recipient, $payload);
+    }
+
     public function execute(
         NotificationDistributionClaim $claim,
-        NotificationDecryptedPayload $payload,
+        NotificationPreparedDelivery $prepared,
     ): NotificationExecutionResult {
-        $recipient = $this->recipientResolver->resolveUser($payload->recipient);
+        $payload = $prepared->payload;
         $trace = new NotificationTransportTrace;
         $notification = new NotificationMessage(
             notificationType: $payload->notificationType,
@@ -45,14 +52,16 @@ final class NotificationChannelExecutor
             return new NotificationExecutionResult($trace->providerReference());
         }
 
-        $this->sendInternal($recipient, $notification);
+        $this->sendInternal($prepared, $notification);
 
         return new NotificationExecutionResult($claim->attemptId);
     }
 
-    private function sendInternal(User $recipient, NotificationMessage $notification): void
-    {
-        Notification::sendNow($recipient, $notification, ['database']);
+    private function sendInternal(
+        NotificationPreparedDelivery $prepared,
+        NotificationMessage $notification,
+    ): void {
+        Notification::sendNow($prepared->recipient, $notification, ['database']);
     }
 
     private function sendEmail(

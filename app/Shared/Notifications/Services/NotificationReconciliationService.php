@@ -2,22 +2,27 @@
 
 namespace App\Shared\Notifications\Services;
 
+use App\Models\User;
 use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Enums\NotificationDistributionStatus;
+use App\Shared\Notifications\Models\EncryptedDatabaseNotification;
 use App\Shared\Notifications\Models\NotificationAttempt;
 use App\Shared\Notifications\Models\NotificationDistribution;
 use App\Shared\Notifications\Models\NotificationReconciliation;
+use App\Shared\Notifications\Models\NotificationRequest;
 use App\Shared\Notifications\Support\NotificationAttemptResult;
 use App\Shared\Notifications\Support\NotificationAttemptStatus;
+use App\Shared\Notifications\Support\NotificationCryptographicException;
 use App\Shared\Notifications\Support\NotificationFailureCategory;
+use App\Shared\Notifications\Support\NotificationPayloadCipher;
 use App\Shared\Notifications\Support\NotificationReconciliationDecision;
+use App\Shared\Notifications\Support\NotificationReconciliationException;
 use App\Shared\Notifications\Support\NotificationReconciliationResolution;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
-use InvalidArgumentException;
 use RuntimeException;
 use Throwable;
 
@@ -26,9 +31,12 @@ use Throwable;
  */
 final class NotificationReconciliationService
 {
+    private const string INTERNAL_PROOF_INVALID_MESSAGE = 'La preuve de succès interne est insuffisante.';
+
     public function __construct(
         private readonly NotificationRetryPolicy $retryPolicy,
         private readonly NotificationDistributionScheduler $scheduler,
+        private readonly NotificationPayloadCipher $cipher,
     ) {}
 
     public function reconcileStaleProcessing(?int $limit = null): int
@@ -71,10 +79,6 @@ final class NotificationReconciliationService
     ): void {
         $this->assertResolutionIsComplete($resolution);
 
-        if ($resolution->decision === NotificationReconciliationDecision::Unresolved) {
-            throw new InvalidArgumentException('Une décision de résolution explicite est requise.');
-        }
-
         try {
             $nextAttemptAt = DB::transaction(function () use ($distributionId, $resolution): ?DateTimeInterface {
                 $now = now();
@@ -89,7 +93,7 @@ final class NotificationReconciliationService
                     || $distribution->status !== NotificationDistributionStatus::Uncertain
                     || $distribution->claim_token !== null
                 ) {
-                    throw new RuntimeException('La distribution n’est pas en attente de réconciliation.');
+                    throw NotificationReconciliationException::distributionNotPending();
                 }
 
                 $attempt = NotificationAttempt::query()
@@ -103,7 +107,7 @@ final class NotificationReconciliationService
                     || $attempt->status !== NotificationAttemptStatus::Completed
                     || $attempt->result !== NotificationAttemptResult::Uncertain
                 ) {
-                    throw new RuntimeException('La tentative associée n’est pas réconciliable.');
+                    throw NotificationReconciliationException::attemptNotReconcilable();
                 }
 
                 $targetStatus = NotificationDistributionStatus::Uncertain;
@@ -125,7 +129,7 @@ final class NotificationReconciliationService
                     );
 
                     if ($nextAttemptAt === null) {
-                        throw new RuntimeException('La politique de reprise ne permet pas de nouvelle tentative.');
+                        throw NotificationReconciliationException::retryNotAllowed();
                     }
 
                     $targetStatus = NotificationDistributionStatus::RetryPending;
@@ -144,7 +148,7 @@ final class NotificationReconciliationService
                     ]);
 
                 if ($updated !== 1) {
-                    throw new RuntimeException('La distribution a changé pendant la réconciliation.');
+                    throw NotificationReconciliationException::distributionChanged();
                 }
 
                 $reconciliation = NotificationReconciliation::query()
@@ -159,9 +163,9 @@ final class NotificationReconciliationService
                     $reconciliation->attempt_id = $attempt->id;
                     $reconciliation->detected_at = $now;
                     $reconciliation->detected_reason = 'manual_resolution';
+                    $reconciliation->before_status = NotificationDistributionStatus::Uncertain->value;
                 }
 
-                $reconciliation->before_status = NotificationDistributionStatus::Uncertain->value;
                 $reconciliation->after_status = $targetStatus->value;
                 $reconciliation->decision = $resolution->decision;
                 $reconciliation->justification = trim($resolution->justification);
@@ -177,7 +181,7 @@ final class NotificationReconciliationService
 
                 return $nextAttemptAt;
             });
-        } catch (InvalidArgumentException|RuntimeException $exception) {
+        } catch (NotificationReconciliationException $exception) {
             throw $exception;
         } catch (Throwable) {
             throw new RuntimeException('La réconciliation des notifications est indisponible.');
@@ -326,9 +330,13 @@ final class NotificationReconciliationService
         NotificationAttempt $attempt,
         DateTimeInterface $now,
     ): array {
-        $exists = DB::table('notifications')->where('id', $attempt->id)->exists();
+        $proof = $this->internalNotificationProof($distribution, $attempt);
 
-        if ($exists) {
+        if ($proof === false) {
+            return $this->reconcileInvalidInternalProof($distribution, $attempt, $now);
+        }
+
+        if ($proof === true) {
             $this->updateAttemptAsSucceeded($attempt, $attempt->id, $now);
             $this->updateDistributionAfterReconciliation(
                 $distribution,
@@ -396,6 +404,127 @@ final class NotificationReconciliationService
         );
 
         return ['nextAttemptAt' => $nextAttemptAt];
+    }
+
+    /**
+     * @return array{nextAttemptAt: DateTimeInterface|null}
+     */
+    private function reconcileInvalidInternalProof(
+        NotificationDistribution $distribution,
+        NotificationAttempt $attempt,
+        DateTimeInterface $now,
+    ): array {
+        $updated = NotificationAttempt::query()
+            ->whereKey($attempt->id)
+            ->where('claim_token', $attempt->claim_token)
+            ->where('status', NotificationAttemptStatus::Processing->value)
+            ->whereNull('result')
+            ->update([
+                'status' => NotificationAttemptStatus::Completed->value,
+                'result' => NotificationAttemptResult::Uncertain->value,
+                'completed_at' => $now,
+                'failure_category' => NotificationFailureCategory::Uncertain->value,
+                'result_code' => 'internal_proof_invalid',
+                'result_message' => self::INTERNAL_PROOF_INVALID_MESSAGE,
+                'updated_at' => $now,
+            ]);
+
+        if ($updated !== 1) {
+            throw new RuntimeException('Transition de tentative impossible.');
+        }
+
+        $this->updateDistributionAfterReconciliation(
+            $distribution,
+            $attempt,
+            NotificationDistributionStatus::Uncertain,
+            null,
+            null,
+            $now,
+        );
+
+        $this->recordReconciliation(
+            $distribution,
+            $attempt,
+            'worker_interrupted_after_execution',
+            NotificationDistributionStatus::Processing->value,
+            NotificationDistributionStatus::Uncertain->value,
+            NotificationReconciliationDecision::Unresolved,
+            self::INTERNAL_PROOF_INVALID_MESSAGE,
+            null,
+            null,
+        );
+
+        return ['nextAttemptAt' => null];
+    }
+
+    private function internalNotificationProof(
+        NotificationDistribution $distribution,
+        NotificationAttempt $attempt,
+    ): ?bool {
+        $notification = EncryptedDatabaseNotification::query()->whereKey($attempt->id)->first();
+
+        if (! $notification instanceof EncryptedDatabaseNotification) {
+            return null;
+        }
+
+        try {
+            $request = NotificationRequest::query()->find($distribution->notification_request_id);
+
+            if (! $request instanceof NotificationRequest) {
+                return false;
+            }
+
+            $recipientPayload = $this->cipher->decrypt($request->recipient_payload);
+            $contentPayload = $this->cipher->decrypt($request->content_payload);
+            $recipientType = $recipientPayload['type'] ?? null;
+            $userId = $recipientPayload['id'] ?? null;
+
+            if ($recipientType !== 'user' || ! is_int($userId) || $userId < 1) {
+                return false;
+            }
+
+            if (
+                $notification->type !== $request->notification_type
+                || $notification->notifiable_type !== (new User)->getMorphClass()
+                || (string) $notification->notifiable_id !== (string) $userId
+            ) {
+                return false;
+            }
+
+            if (
+                ! array_key_exists('title', $contentPayload)
+                || ! array_key_exists('body', $contentPayload)
+                || ! array_key_exists('action_label', $contentPayload)
+                || ! array_key_exists('action_url', $contentPayload)
+            ) {
+                return false;
+            }
+
+            $title = $contentPayload['title'];
+            $body = $contentPayload['body'];
+            $actionLabel = $contentPayload['action_label'];
+            $actionUrl = $contentPayload['action_url'];
+
+            if (
+                ! is_string($title)
+                || ! is_string($body)
+                || ($actionLabel !== null && ! is_string($actionLabel))
+                || ($actionUrl !== null && ! is_string($actionUrl))
+            ) {
+                return false;
+            }
+
+            $expectedData = [
+                'title' => $title,
+                'body' => $body,
+                'action_label' => $actionLabel,
+                'action_url' => $actionUrl,
+            ];
+
+            return $notification->data === $expectedData;
+        } catch (NotificationCryptographicException) {
+            return false;
+        }
     }
 
     /**
@@ -545,64 +674,81 @@ final class NotificationReconciliationService
         ?string $evidenceReference,
         ?DateTimeInterface $resolvedAt,
     ): void {
-        NotificationReconciliation::query()->updateOrCreate(
-            ['attempt_id' => $attempt->id],
-            [
-                'id' => (string) Str::uuid(),
-                'distribution_id' => $distribution->id,
-                'detected_at' => now(),
-                'detected_reason' => $reason,
-                'before_status' => $beforeStatus,
-                'after_status' => $afterStatus,
-                'decision' => $decision,
-                'justification' => $justification,
-                'evidence_reference' => $evidenceReference,
-                'actor_type' => 'system',
-                'actor_id' => 'notification-reconciliation',
-                'resolved_at' => $resolvedAt,
-            ],
-        );
+        if (
+            NotificationReconciliation::query()
+                ->where('attempt_id', $attempt->id)
+                ->lockForUpdate()
+                ->exists()
+        ) {
+            throw new RuntimeException('Réconciliation déjà enregistrée pour cette tentative.');
+        }
+
+        NotificationReconciliation::query()->create([
+            'id' => (string) Str::uuid(),
+            'distribution_id' => $distribution->id,
+            'attempt_id' => $attempt->id,
+            'detected_at' => now(),
+            'detected_reason' => $reason,
+            'before_status' => $beforeStatus,
+            'after_status' => $afterStatus,
+            'decision' => $decision,
+            'justification' => $justification,
+            'evidence_reference' => $evidenceReference,
+            'actor_type' => 'system',
+            'actor_id' => 'notification-reconciliation',
+            'resolved_at' => $resolvedAt,
+        ]);
     }
 
     private function assertResolutionIsComplete(NotificationReconciliationResolution $resolution): void
     {
-        if (
-            trim($resolution->actorType) === ''
-            || trim($resolution->actorId) === ''
-            || trim($resolution->justification) === ''
-        ) {
-            throw new InvalidArgumentException('Une résolution doit conserver acteur et justification.');
-        }
+        $decision = $resolution->decision;
+        $actorType = trim($resolution->actorType);
+        $actorId = trim($resolution->actorId);
+        $justification = trim($resolution->justification);
+        $evidenceReference = $this->nullableTrimmed($resolution->evidenceReference);
+        $workerQuiescenceReference = $this->nullableTrimmed($resolution->workerQuiescenceReference);
 
         if (
-            $resolution->decision === NotificationReconciliationDecision::ConfirmedSucceeded
-            && $this->nullableTrimmed($resolution->evidenceReference) === null
+            $decision === NotificationReconciliationDecision::Unresolved
+            || $actorType === ''
+            || mb_strlen($actorType) > NotificationReconciliationResolution::MAX_ACTOR_TYPE_LENGTH
+            || $actorId === ''
+            || mb_strlen($actorId) > NotificationReconciliationResolution::MAX_ACTOR_ID_LENGTH
+            || $justification === ''
+            || mb_strlen($justification) > NotificationReconciliationResolution::MAX_JUSTIFICATION_LENGTH
+            || (
+                $evidenceReference !== null
+                && mb_strlen($evidenceReference) > NotificationReconciliationResolution::MAX_EVIDENCE_REFERENCE_LENGTH
+            )
+            || (
+                $workerQuiescenceReference !== null
+                && mb_strlen($workerQuiescenceReference) > NotificationReconciliationResolution::MAX_WORKER_QUIESCENCE_REFERENCE_LENGTH
+            )
         ) {
-            throw new InvalidArgumentException('Une preuve est requise pour confirmer un succès.');
+            throw NotificationReconciliationException::invalidResolution();
+        }
+
+        if ($decision === NotificationReconciliationDecision::ConfirmedSucceeded && $evidenceReference === null) {
+            throw NotificationReconciliationException::invalidResolution();
         }
 
         if (
             in_array(
-                $resolution->decision,
+                $decision,
                 [
                     NotificationReconciliationDecision::ConfirmedNotSentRetry,
                     NotificationReconciliationDecision::ConfirmedNotSentTerminal,
                 ],
                 true,
             )
-        ) {
-            if ($this->nullableTrimmed($resolution->evidenceReference) === null) {
-                throw new InvalidArgumentException('Une preuve de non-envoi est requise.');
-            }
-
-            if (
-                $this->nullableTrimmed($resolution->workerQuiescenceReference) === null
+            && (
+                $evidenceReference === null
+                || $workerQuiescenceReference === null
                 || $resolution->workerQuiescenceConfirmedAt === null
-            ) {
-                throw new InvalidArgumentException(
-                    'Une preuve de quiescence de l’ancien worker est requise.',
-                );
-            }
+            )
+        ) {
+            throw NotificationReconciliationException::invalidResolution();
         }
     }
 
