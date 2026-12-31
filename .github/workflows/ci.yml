@@ -76,3 +76,84 @@ jobs:
 
       - name: Exécuter les tests avec Pest
         run: composer test
+
+  sql-integration:
+    name: Intégration SQL (PHP ${{ matrix.php }}, ${{ matrix.engine }} ${{ matrix.version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - php: "8.4"
+            engine: mysql
+            version: "8.4"
+            image: mysql:8.4
+          - php: "8.5"
+            engine: mysql
+            version: "8.4"
+            image: mysql:8.4
+          - php: "8.4"
+            engine: mariadb
+            version: "11.4"
+            image: mariadb:11.4
+          - php: "8.5"
+            engine: mariadb
+            version: "11.4"
+            image: mariadb:11.4
+
+    services:
+      database:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: rh_c2me_root_test
+          MYSQL_DATABASE: rh_c2me_test
+          MYSQL_USER: rh_c2me_test
+          MYSQL_PASSWORD: rh_c2me_test
+          MARIADB_ROOT_PASSWORD: rh_c2me_root_test
+          MARIADB_DATABASE: rh_c2me_test
+          MARIADB_USER: rh_c2me_test
+          MARIADB_PASSWORD: rh_c2me_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --host=127.0.0.1 --user=root --password=rh_c2me_root_test --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+          --health-start-period=10s
+
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: "3306"
+      DB_DATABASE: rh_c2me_test
+      DB_USERNAME: rh_c2me_test
+      DB_PASSWORD: rh_c2me_test
+      SQL_INTEGRATION_ENGINE: ${{ matrix.engine }}
+      SQL_INTEGRATION_VERSION: ${{ matrix.version }}
+
+    steps:
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer PHP ${{ matrix.php }} et les extensions requises
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, xml, curl, zip, intl, bcmath, pdo_mysql
+          coverage: none
+
+      - name: Vérifier les versions PHP, Composer et pdo_mysql
+        run: |
+          php --version
+          php -m
+          composer --version
+
+      - name: Installer les dépendances Composer
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Vérifier le moteur et la version SQL attendus
+        run: php tests/Support/SqlIntegration/preflight.php
+
+      - name: Exécuter les tests d'intégration SQL
+        run: vendor/bin/pest --configuration="phpunit.${{ matrix.engine }}.xml" --do-not-cache-result

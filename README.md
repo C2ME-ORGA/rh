@@ -17,7 +17,8 @@ Les conventions d'architecture et les règles de développement sont détaillée
 - [`docs/architecture.md`](docs/architecture.md) — architecture modulaire, mécanismes de découverte, communication inter-domaines et limites actuelles ;
 - [`docs/deployment-staging.md`](docs/deployment-staging.md) — pipeline de déploiement staging GitHub Actions (RC-35) ;
 - [`docs/audit.md`](docs/audit.md) — socle Audit, alertes et contrôles post-déploiement (RC-244) ;
-- [`docs/audit-backup.md`](docs/audit-backup.md) — sauvegarde chiffrée OVHcloud S3, vérification et restauration isolée (RC-244 lot 5).
+- [`docs/audit-backup.md`](docs/audit-backup.md) — sauvegarde chiffrée OVHcloud S3, vérification et restauration isolée (RC-244 lot 5) ;
+- [`docs/sql-integration-tests.md`](docs/sql-integration-tests.md) — tests d’intégration SQL réels MySQL 8.4 et MariaDB 11.4 (RC-246 LOT 3 sous-lot 5 étape B).
 
 ## Périmètre fonctionnel
 
@@ -194,7 +195,7 @@ composer test
 `composer test` exécute `php artisan config:clear --ansi` puis `php artisan test`.
 
 - `phpunit.xml` force pour la suite : `APP_ENV=testing`, `DB_CONNECTION=sqlite`, `DB_DATABASE=:memory:`, `DB_URL` vide, `CACHE_STORE=array`, `QUEUE_CONNECTION=sync`, `SESSION_DRIVER=array`, `MAIL_MAILER=array`, `BROADCAST_CONNECTION=null`.
-- Ne jamais faire pointer les tests vers MySQL ou Redis locaux.
+- La suite SQLite ne doit jamais pointer vers MySQL ou Redis locaux. Les tests d’intégration SQL réels utilisent exclusivement les configurations dédiées `phpunit.mysql.xml` et `phpunit.mariadb.xml`, la base isolée `rh_c2me_test` et un serveur MySQL 8.4 ou MariaDB 11.4 dédié ; voir [`docs/sql-integration-tests.md`](docs/sql-integration-tests.md) pour les commandes et les prérequis.
 - Les tests couvrent notamment les providers de domaine, les découvertes Filament et migrations, la découverte des listeners, les événements après commit, les DTO, les contrats et les dépendances inter-domaines.
 - Résultats vérifiés lors de l'installation sur clone neuf et dans la CI : **58 tests réussis, 242 assertions** (SQLite en mémoire).
 
@@ -209,9 +210,7 @@ Le contrôle global `vendor\bin\pint --test` passe désormais sur l'ensemble du 
 
 ### Intégration continue (GitHub Actions)
 
-Le workflow `.github/workflows/ci.yml` est déclenché sur `push` vers `main` et sur `pull_request` vers `main`. Sous PHP 8.4 et Node 24, il exécute : installation Composer, validation Composer, installation npm (`npm ci`), build Vite (`npm run build`), Laravel Pint (`vendor/bin/pint --test`) et tests PHPUnit sur SQLite en mémoire (`php artisan test --do-not-cache-result`). La CI a été exécutée avec succès sur le commit `600a4b1fdd1618f44bb6ee06f5652ada74345449`. Elle ne réalise aucun déploiement et ne valide ni MySQL, ni Redis, ni MariaDB.
-
-PHPStan et Larastan ne sont pas installés ni configurés ; leur mise en place relève du périmètre RC-15 / RC-35 et n'est pas anticipée dans cette mission.
+Le workflow `.github/workflows/ci.yml` est déclenché sur `push` et `pull_request` vers `develop`, `main` et `production`. Il conserve le job `quality` sur SQLite pour PHP 8.4/8.5 (Composer, npm/Node 24, build Vite, Pint, PHPStan/Larastan et `composer test`) et ajoute le job `sql-integration` sur la matrice PHP 8.4/8.5 × MySQL 8.4/MariaDB 11.4 avec services SQL isolés, préflight moteur/version et tests d’intégration dédiés. Il ne réalise aucun déploiement et ne valide pas Redis, SMTP ou les services externes. Voir [`docs/sql-integration-tests.md`](docs/sql-integration-tests.md).
 
 ### Déploiement staging (GitHub Actions)
 

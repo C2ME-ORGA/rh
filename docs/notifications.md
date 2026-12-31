@@ -690,3 +690,14 @@ Pour un non-envoi confirmé avec reprise, ajouter `--worker-quiescence-reference
 - La revalidation d’autorisation précède immédiatement l’appel au service mais n’est pas incluse dans la transaction de réconciliation ; une révocation dans cette fenêtre résiduelle très courte n’est pas interceptée sans modifier le contrat du sous-lot 3.
 - La réserve SMTP post-marqueur (`execution_started_at` puis suspension avant écriture réseau) reste une limite intrinsèque documentée au chapitre 22 ; elle n’est pas supprimée par les commandes d’exploitation.
 - Les tests SQLite valident les commandes, les transitions et les sorties en exécution séquentielle ; la concurrence multi-processus MySQL/MariaDB, les deadlocks InnoDB et les migrations MySQL/MariaDB restent à valider au sous-lot 5.
+
+## 26. Infrastructure de tests SQL réels (sous-lot 5, étape B)
+
+L’étape B ajoute une infrastructure de validation réelle MySQL 8.4 et MariaDB 11.4 sans modifier la suite SQLite existante :
+
+- configurations PHPUnit dédiées `phpunit.mysql.xml` et `phpunit.mariadb.xml`, ciblant `tests/Integration` ;
+- garde-fou `Tests\Support\SqlIntegration\SqlServerGuard` et préflight `tests/Support/SqlIntegration/preflight.php` vérifiant l’extension `pdo_mysql`, la connexion, la base dédiée `rh_c2me_test`, le moteur réel et la version majeure.mineure attendue ;
+- tests d’intégration couvrant migrations, tables, index, clés étrangères restrictives, contraintes uniques, contraintes `CHECK`, relations, stockage chiffré `notifications.data`, rollback/ré-application des migrations de résilience et de réconciliation, backfill legacy de `000006` et chiffrement/restauration de `000004` ;
+- job GitHub Actions `sql-integration` sur la matrice PHP 8.4/8.5 × MySQL 8.4/MariaDB 11.4, avec services SQL isolés et healthchecks, en conservant les jobs SQLite `quality`.
+
+Procédures locales, variables d’environnement, commandes et constats détaillés sur les migrations `000004` et `000006` : [`docs/sql-integration-tests.md`](sql-integration-tests.md).
