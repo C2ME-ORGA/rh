@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Shared\Notifications;
 
+use App\Models\User;
 use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Enums\NotificationDistributionStatus;
 use App\Shared\Notifications\Jobs\SendNotificationDistribution;
@@ -39,7 +40,7 @@ class NotificationReconciliationTest extends NotificationDeliveryTestCase
      * @return array{
      *     distributionId: string,
      *     attemptId: string,
-     *     recipient: \App\Models\User
+     *     recipient: User
      * }
      */
     private function uncertainEmailDistribution(): array
@@ -218,6 +219,22 @@ class NotificationReconciliationTest extends NotificationDeliveryTestCase
     {
         $state = $this->uncertainEmailDistribution();
         $service = $this->app->make(NotificationReconciliationService::class);
+
+        try {
+            $service->resolveUncertain($state['distributionId'], new NotificationReconciliationResolution(
+                decision: NotificationReconciliationDecision::ConfirmedNotSentTerminal,
+                actorType: 'user',
+                actorId: '42',
+                justification: 'Non-envoi sans preuve de quiescence.',
+                evidenceReference: 'provider:ticket-777',
+            ));
+            $this->fail('La preuve de quiescence doit être obligatoire pour un non-envoi terminal.');
+        } catch (InvalidArgumentException) {
+            $this->assertSame(
+                NotificationDistributionStatus::Uncertain,
+                NotificationDistribution::query()->findOrFail($state['distributionId'])->status,
+            );
+        }
 
         $service->resolveUncertain($state['distributionId'], new NotificationReconciliationResolution(
             decision: NotificationReconciliationDecision::ConfirmedNotSentTerminal,

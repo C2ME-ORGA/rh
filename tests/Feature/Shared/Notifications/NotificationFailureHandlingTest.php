@@ -35,7 +35,8 @@ class NotificationFailureHandlingTest extends NotificationDeliveryTestCase
     {
         $manager = $this->app->make(ChannelManager::class);
         $manager->extend('mail', static function () use ($exception): object {
-            return new class($exception) {
+            return new class($exception)
+            {
                 public function __construct(private readonly Throwable $exception) {}
 
                 public function send(mixed $notifiable, Notification $notification): void
@@ -86,6 +87,7 @@ class NotificationFailureHandlingTest extends NotificationDeliveryTestCase
         Queue::assertPushedTimes(SendNotificationDistribution::class, 2);
         $jobs = Queue::pushed(SendNotificationDistribution::class);
         $this->assertSame($distributionId, $jobs->last()->distributionId);
+        $this->assertGreaterThan(0, (int) $jobs->last()->delay);
 
         Log::shouldNotHaveReceived('error');
         Log::shouldNotHaveReceived('warning');

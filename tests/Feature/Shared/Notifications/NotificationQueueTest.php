@@ -102,6 +102,7 @@ class NotificationQueueTest extends NotificationDeliveryTestCase
             );
             $this->assertSame(1, $payload['maxTries'] ?? null);
             $this->assertSame(1, $payload['maxExceptions'] ?? null);
+            $this->assertSame(60, $payload['timeout'] ?? null);
             $this->assertStringNotContainsString('database-queue-secret@example.test', $rawPayload);
             $this->assertStringNotContainsString('database-queue-idempotency-secret', $rawPayload);
             $this->assertStringNotContainsString('Titre secret file de queue', $rawPayload);

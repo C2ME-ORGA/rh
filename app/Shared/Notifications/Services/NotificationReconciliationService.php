@@ -14,6 +14,7 @@ use App\Shared\Notifications\Support\NotificationReconciliationDecision;
 use App\Shared\Notifications\Support\NotificationReconciliationResolution;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -170,7 +171,7 @@ final class NotificationReconciliationService
                 $reconciliation->worker_quiescence_reference = $this->nullableTrimmed($resolution->workerQuiescenceReference);
                 $reconciliation->worker_quiescence_confirmed_at = $resolution->workerQuiescenceConfirmedAt === null
                     ? null
-                    : \Illuminate\Support\Carbon::instance($resolution->workerQuiescenceConfirmedAt);
+                    : Carbon::instance($resolution->workerQuiescenceConfirmedAt);
                 $reconciliation->resolved_at = $now;
                 $reconciliation->save();
 
@@ -509,17 +510,24 @@ final class NotificationReconciliationService
         ?DateTimeInterface $processedAt,
         DateTimeInterface $now,
     ): void {
-        $updated = NotificationDistribution::query()
+        $query = NotificationDistribution::query()
             ->whereKey($distribution->id)
             ->where('status', NotificationDistributionStatus::Processing->value)
-            ->where('attempt_count', $attempt->attempt_number)
-            ->update([
-                'status' => $status->value,
-                'claim_token' => null,
-                'next_attempt_at' => $nextAttemptAt,
-                'processed_at' => $processedAt,
-                'updated_at' => $now,
-            ]);
+            ->where('attempt_count', $attempt->attempt_number);
+
+        if ($distribution->claim_token === null) {
+            $query->whereNull('claim_token');
+        } else {
+            $query->where('claim_token', $distribution->claim_token);
+        }
+
+        $updated = $query->update([
+            'status' => $status->value,
+            'claim_token' => null,
+            'next_attempt_at' => $nextAttemptAt,
+            'processed_at' => $processedAt,
+            'updated_at' => $now,
+        ]);
 
         if ($updated !== 1) {
             throw new RuntimeException('Transition de distribution impossible.');

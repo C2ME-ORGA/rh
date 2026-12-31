@@ -19,7 +19,7 @@ use Illuminate\Queue\Attributes\Timeout;
 use Illuminate\Queue\Attributes\Tries;
 use Illuminate\Support\Facades\Queue;
 use ReflectionClass;
-use Tests\Feature\Shared\Notifications\NotificationDeliveryTestCase;
+use Symfony\Component\Mailer\Exception\UnexpectedResponseException;
 use Throwable;
 use UnexpectedValueException;
 
@@ -46,7 +46,8 @@ class NotificationRetrySchedulingTest extends NotificationDeliveryTestCase
     {
         $manager = $this->app->make(ChannelManager::class);
         $manager->extend('mail', static function () use ($exception): object {
-            return new class($exception) {
+            return new class($exception)
+            {
                 public function __construct(private readonly Throwable $exception) {}
 
                 public function send(mixed $notifiable, Notification $notification): void
@@ -82,7 +83,7 @@ class NotificationRetrySchedulingTest extends NotificationDeliveryTestCase
     {
         Carbon::setTestNow('2026-02-01 10:00:00');
         Queue::fake();
-        $this->fakeMailChannel(new \Symfony\Component\Mailer\Exception\UnexpectedResponseException('temporary', 421));
+        $this->fakeMailChannel(new UnexpectedResponseException('temporary', 421));
 
         $recipient = $this->createRecipient('retry-budget@example.test');
         $result = $this->dispatch($this->request(

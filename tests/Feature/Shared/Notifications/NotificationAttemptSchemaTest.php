@@ -61,10 +61,14 @@ class NotificationAttemptSchemaTest extends NotificationDeliveryTestCase
             'attempt_number',
             'status',
             'result',
+            'claim_token',
             'started_at',
+            'execution_started_at',
             'completed_at',
+            'failure_category',
             'result_code',
             'result_message',
+            'provider_reference',
             'created_at',
             'updated_at',
         ]));
@@ -189,11 +193,15 @@ class NotificationAttemptSchemaTest extends NotificationDeliveryTestCase
     public function test_attempts_migration_can_be_rolled_back_and_reapplied(): void
     {
         $migration = require database_path('migrations/2026_12_19_000005_create_notification_attempts_table.php');
+        $resilienceMigration = require database_path('migrations/2026_12_19_000006_add_resilience_fields_to_notification_processing.php');
 
+        $resilienceMigration->down();
         $migration->down();
         $this->assertFalse(Schema::hasTable('notification_attempts'));
 
         $migration->up();
+        $resilienceMigration->up();
         $this->assertTrue(Schema::hasTable('notification_attempts'));
+        $this->assertTrue(Schema::hasColumn('notification_attempts', 'failure_category'));
     }
 }

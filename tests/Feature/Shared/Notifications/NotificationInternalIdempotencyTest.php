@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Shared\Notifications;
 
+use App\Models\User;
 use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Enums\NotificationDistributionStatus;
 use App\Shared\Notifications\Jobs\SendNotificationDistribution;
@@ -38,7 +39,7 @@ class NotificationInternalIdempotencyTest extends NotificationDeliveryTestCase
 
     /**
      * @return array{
-     *     recipient: \App\Models\User,
+     *     recipient: User,
      *     distributionId: string,
      *     claim: NotificationDistributionClaim,
      *     payload: NotificationDecryptedPayload

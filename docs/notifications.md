@@ -1,6 +1,6 @@
 # Notifications — service transverse
 
-> **Périmètre RC-246 — LOT 2 et LOT 3 sous-lots 1 et 2** : distribution effective des canaux publics `internal` et `email` via Laravel Notifications, Mail et Queue, registre SQL technique persistant, chiffrement des payloads du registre et des notifications natives, idempotence persistante, revendication atomique des distributions, historique `notification_attempts` et job technique minimal. Les reprises, la classification des erreurs, la réconciliation et les commandes d’exploitation restent à livrer dans les sous-lots suivants du LOT 3.
+> **Périmètre RC-246 — LOT 2 et LOT 3 sous-lots 1, 2 et 3** : distribution effective des canaux publics `internal` et `email`, registre SQL chiffré, idempotence persistante, revendications avec claim token, historique `notification_attempts`, classification des erreurs, retry borné et persistant, canal interne idempotent, traitement des états `uncertain` et réconciliation persistante. Les commandes Artisan, le scheduler d’exploitation, la purge et la ré-encryption restent à livrer au sous-lot 4 du LOT 3.
 
 ## 1. Objet
 
@@ -15,11 +15,20 @@ Les responsabilités sont séparées ainsi :
 | `Services\NotificationRegistry` | Persistance transactionnelle du registre et résolution d’idempotence |
 | `Models\NotificationRequest`, `Models\NotificationDistribution`, `Models\NotificationAttempt` | Modèles Eloquent internes du registre et des tentatives |
 | `Jobs\SendNotificationDistribution` | Job technique minimal portant uniquement l’identifiant de distribution |
-| `Services\NotificationDistributionClaimer` | Revendication atomique `planned → processing` et création de tentative |
-| `Services\NotificationPayloadLoader` | Rechargement et déchiffrement des payloads en mémoire dans le worker |
-| `Services\NotificationChannelExecutor` | Exécution synchrone du canal Laravel dans le worker |
-| `Services\NotificationDistributionFinalizer` | Finalisation transactionnelle tentative + distribution |
-| `Services\NotificationDistributionProcessor` | Orchestration revendication, exécution et finalisation |
+| `Models\NotificationReconciliation` | Journal persistant des décisions de réconciliation |
+| `Services\NotificationDistributionClaimer` | Revendication atomique `planned/retry_pending → processing`, claim token et tentative |
+| `Services\NotificationPayloadLoader` | Rechargement et déchiffrement classifiés en mémoire dans le worker |
+| `Services\NotificationChannelExecutor` | Exécution synchrone du canal Laravel et corrélation technique |
+| `Services\NotificationDistributionExecutionGuard` | Marquage atomique de `execution_started_at` sous claim token |
+| `Services\NotificationDistributionFinalizer` | Finalisation transactionnelle tentative + distribution avec claim token |
+| `Services\NotificationDistributionProcessor` | Orchestration revendication, fencing, classification, finalisation et reprise |
+| `Services\NotificationFailureClassifier` | Classification stricte sans analyse des messages bruts |
+| `Services\NotificationRetryPolicy` | Politique bornée et jitter déterministe |
+| `Services\NotificationDistributionScheduler` | Réservation atomique de dispatch et récupération des jobs manquants |
+| `Services\NotificationReconciliationService` | Détection stale, réconciliation interne et résolution explicite des `uncertain` |
+| `Services\NotificationMaintenanceService` | Maintenance bornée : expiration, réconciliation, dispatch dû |
+| `Jobs\ProcessNotificationMaintenance` | Point d’entrée de maintenance pour le sous-lot 4 |
+| `Channels\IdempotentDatabaseChannel` | Canal Laravel `database` idempotent basé sur `attemptId` et chiffré |
 | `Models\EncryptedDatabaseNotification` | Modèle natif Laravel avec `data` chiffré au stockage |
 | `Casts\EncryptedPayloadCast` | Cast Eloquent chiffrant/déchiffrant la colonne native `data` |
 | `Support\NotificationKeyRing` | Dérivation HKDF des sous-clés HMAC et gestion du trousseau |
@@ -47,7 +56,7 @@ interface NotificationDispatcher
 }
 ```
 
-Au sous-lots 1 et 2 du LOT 3, `dispatch()` :
+Aux sous-lots 1, 2 et 3 du LOT 3, `dispatch()` :
 
 1. valide le producteur ;
 2. vérifie la disponibilité de configuration de tous les canaux demandés ;
@@ -200,7 +209,8 @@ Chaque distribution est confiée à un job technique `Jobs\SendNotificationDistr
 - Le job ne transporte que `distributionId` et les métadonnées techniques strictement nécessaires au framework de queue (`afterCommit`, `tries`, `maxExceptions`, connexion/file éventuelles). Il ne sérialise ni `User`, ni DTO métier, ni destinataire, ni contenu, ni clé d’idempotence, ni payload déchiffré.
 - Un job est mis en queue par distribution acceptée. Avec les canaux `internal` et `email`, deux jobs sont mis en queue.
 - La mise en queue respecte la configuration existante `config/queue.php` (connexion par défaut `QUEUE_CONNECTION` et nom de queue de la connexion). Le service ne force ni nouvelle connexion Redis, ni nouveau nom de queue, ni worker dédié.
-- Le job est déclaré avec `#[Tries(1)]` et `#[MaxExceptions(1)]` : aucun retry automatique n’est programmé au sous-lot 2.
+- Le job est déclaré avec `#[Tries(1)]`, `#[MaxExceptions(1)]` et `#[Timeout(60)]` : le retry natif Laravel n’est pas utilisé ; les reprises métier sont persistées dans le registre.
+- Le timeout SMTP par défaut est de 30 secondes. La cohérence des timeouts d’exploitation est décrite au paragraphe 23.
 - Le driver `sync` n’est accepté qu’en environnement `testing`, pour les deux canaux. Hors `testing` (production et préproduction), `sync` est refusé pour `internal` comme pour `email` afin d’éviter toute distribution synchrone dans le processus métier.
 - En environnement de test, `QUEUE_CONNECTION=sync` et `MAIL_MAILER=array` permettent une exécution contrôlée du parcours complet sans transport réel.
 - Une configuration de queue absente, vide, `null` ou invalide, un driver `sync` hors tests, ou pour le driver `database` une connexion ou une table de queue absente/inaccessible, rendent les canaux indisponibles avant toute mise en queue.
@@ -244,7 +254,11 @@ Les erreurs cryptographiques, d’idempotence non vérifiable ou de registre son
 - `outcome` : `Accepted` pour une nouvelle demande, `Existing` pour une demande identique déjà persistée ;
 - `distributions` : une `NotificationDistributionData` par canal demandé, avec identifiant UUID persisté, canal public, statut persisté au moment du retour (`Planned` pour une nouvelle demande, état courant pour une demande existante), compteur de tentatives, dates de création, dernière tentative et traitement.
 
-Le statut `Planned` signifie que la demande a été acceptée et planifiée pour une distribution asynchrone après commit. Il ne confirme pas que le worker a traité la tâche ni que l’e-mail a été délivré au destinataire final. Le sous-lot 2 produit les transitions persistées `Processing`, `Succeeded` et `RetryPending` ; `DefinitiveFailed` et `Uncertain` restent réservés aux sous-lots suivants. Avec un driver `sync` en test, le job peut s’exécuter avant le retour de `dispatch()`, tandis que l’objet de résultat conserve le statut lu lors de l’enregistrement de la demande.
+Le statut `Planned` signifie que la demande a été acceptée et planifiée pour une distribution asynchrone après commit. Il ne confirme pas que le worker a traité la tâche. Les sous-lots 2 et 3 produisent les états `Processing`, `Succeeded`, `RetryPending`, `DefinitiveFailed` et `Uncertain`.
+
+**Sémantique de `Succeeded`** : `succeeded` signifie que le canal a terminé avec succès selon son contrat technique. Pour le canal interne, cela signifie que la notification a été enregistrée durablement dans `notifications`. Pour l’e-mail, cela signifie que le transport a accepté le message ou que l’opération d’envoi s’est terminée sans exception. Cela ne prouve jamais la livraison effective dans la boîte du destinataire, la lecture du message ou l’absence de rejet différé. Les libellés d’exploitation doivent employer « succès contractuel du canal », « accepté par le transport » ou « enregistré durablement », jamais « livré au destinataire » pour `succeeded`.
+
+Avec un driver `sync` en test, le job peut s’exécuter avant le retour de `dispatch()`, tandis que l’objet de résultat conserve le statut lu lors de l’enregistrement de la demande.
 
 `NotificationRequestOutcome::Existing` et `NotificationIdempotencyConflictException` sont désormais produits par le service.
 
@@ -264,12 +278,14 @@ Le service impose les garanties structurelles suivantes :
 
 Le domaine producteur reste responsable de la pertinence et de la confidentialité du contenu métier, ainsi que de la légitimité métier du destinataire. Le service ne contrôle pas les règles métier d’autorisation et ne doit pas recevoir de données médicales, bancaires, salariales ou confidentielles dans les notifications générales.
 
-## 12. Limites actuelles du sous-lot 2
+## 12. Limites actuelles du sous-lot 3
 
-- La classification des erreurs, la reprise automatique, le backoff, l’état `Uncertain` et la réconciliation ne sont pas implémentés ; ils relèvent du sous-lot 3.
-- Aucune commande Artisan d’exploitation, aucune purge automatique.
+- Aucune commande Artisan d’exploitation, aucun scheduler d’exploitation, aucune purge automatique : le sous-lot 3 fournit les services et le job de maintenance, leur intégration opérationnelle appartient au sous-lot 4.
 - Aucun centre de notifications, aucune interface Filament/Livewire de consultation, aucune préférence utilisateur.
-- Un échec de chargement ou de déchiffrement après revendication laisse la distribution et la tentative en `Processing` ; leur récupération appartient au sous-lot 3.
+- Le fencing par claim token protège les écritures en base, mais ne peut pas annuler un appel SMTP déjà commencé ni un worker suspendu avant l’écriture réseau ; une distribution e-mail `uncertain` n’est jamais réémise automatiquement.
+- L’application ne peut pas prouver seule la quiescence d’un processus externe ; `confirmed_not_sent` exige une attestation de quiescence tracée.
+- Aucune API de consultation de statut fournisseur n’est installée ou configurée : un e-mail ambigu reste `uncertain` sans preuve externe.
+- `succeeded` ne prouve jamais la livraison effective dans la boîte du destinataire.
 - Les tests SQLite valident la logique fonctionnelle, les transitions et les contraintes en exécution séquentielle ; ils ne constituent pas une preuve de concurrence multi-processus MySQL/MariaDB. Ces tests réels sont prévus au sous-lot 5.
 
 ## 13. Registre technique persistant
@@ -303,13 +319,32 @@ La migration `2026_12_19_000005_create_notification_attempts_table.php` crée `n
 - `distribution_id` référence `notification_distributions.id` avec `ON DELETE RESTRICT` ;
 - `attempt_number` entier non signé ;
 - `status` : `processing` ou `completed` ;
-- `result` nullable : `null`, `succeeded` ou `failed` ;
+- `result` nullable : `null`, `succeeded`, `failed` ou `uncertain` ;
 - `started_at`, `completed_at` nullable, `result_code` nullable, `result_message` nullable, timestamps ;
-- `UNIQUE(distribution_id, attempt_number)` ;
-- index sur `status` ;
-- contrainte de cohérence : `processing` implique `result = NULL`, `completed` implique `result ∈ {succeeded, failed}`.
+- `UNIQUE(distribution_id, attempt_number)`.
 
-Cette contrainte est un `CHECK` SQL natif sur MySQL/MariaDB/PostgreSQL et des triggers SQLite équivalents sur la base de test en mémoire. Le sous-lot 2 n’ajoute aucun autre état de tentative. La table `notification_reconciliations` reste réservée au sous-lot 3.
+La migration `2026_12_19_000006_add_resilience_fields_to_notification_processing.php` ajoute :
+
+- sur `notification_distributions` : `next_attempt_at`, `claim_token` unique nullable, `last_dispatched_at`, `dispatch_count`, `dispatch_reserved_until` et index de reprise/détection ;
+- sur `notification_attempts` : `claim_token` unique nullable, `execution_started_at`, `failure_category`, `provider_reference`, index `(status, started_at)` ;
+- une contrainte stricte `status/result/failure_category` :
+  - `processing` ⇒ `result IS NULL` et `failure_category IS NULL` ;
+  - `completed / succeeded` ⇒ `failure_category IS NULL` ;
+  - `completed / failed` ⇒ `failure_category ∈ {temporary, definitive, internal}` ;
+  - `completed / uncertain` ⇒ `failure_category = uncertain`.
+
+La contrainte est un `CHECK` SQL natif sur MySQL/MariaDB/PostgreSQL et des triggers SQLite équivalents sur la base de test en mémoire. Le backfill des données du sous-lot 2 marque les échecs génériques `channel_execution_failed` comme `uncertain` et les distributions `retry_pending` correspondantes comme `uncertain` ; les tentatives `processing` legacy reçoivent `execution_started_at = started_at`. Le rollback est fail-closed si des données de résilience existent.
+
+La migration `2026_12_19_000007_create_notification_reconciliations_table.php` crée `notification_reconciliations` :
+
+- `id`, `distribution_id` FK restrictive, `attempt_id` FK restrictive et unique ;
+- `detected_at`, `detected_reason`, `before_status`, `after_status` ;
+- `decision` : `unresolved`, `confirmed_succeeded`, `confirmed_not_sent_retry`, `confirmed_not_sent_terminal`, `keep_uncertain` ;
+- `justification`, `evidence_reference`, `actor_type`, `actor_id` ;
+- `worker_quiescence_confirmed_at`, `worker_quiescence_reference`, `resolved_at` ;
+- timestamps et index `(distribution_id)`, `(decision, resolved_at)`.
+
+Le rollback de cette table est refusé si des décisions existent.
 
 ## 14. Chiffrement des payloads
 
@@ -426,45 +461,109 @@ Exceptions publiques existantes :
 
 Aucune nouvelle exception publique n’est ajoutée. Les défaillances cryptographiques, de vérification d’empreinte ou de registre sont classées en interne (`NotificationCryptographicException`) puis exposées uniquement comme `RuntimeException` générique, afin de ne pas multiplier le contrat public ni confondre une indisponibilité d’infrastructure avec un conflit métier.
 
-## 18. Revendication atomique, tentatives et traitement technique
+## 18. Revendication atomique, claim token et exécution technique
 
-### 18.1 Revendication atomique
+### 18.1 Revendication et claim token
 
-`NotificationDistributionClaimer` revendique une distribution dans une transaction :
+`NotificationDistributionClaimer` revendique une distribution `planned` ou `retry_pending` arrivée à échéance dans une transaction :
 
-1. lecture de la distribution avec `lockForUpdate()` ;
-2. si le statut n’est pas `planned`, la revendication retourne `null` sans écriture ;
-3. mise à jour conditionnelle `WHERE id = ? AND status = 'planned' AND attempt_count = ?` vers `processing`, avec incrément atomique du compteur et `last_attempt_at` ;
-4. seule une mise à jour effective à 1 ligne crée la tentative `processing / result = null` et retourne le contexte technique `NotificationDistributionClaim` ;
-5. toute erreur annule la transaction : la distribution reste dans son état antérieur et le job échoue sans succès simulé.
+1. lecture avec `lockForUpdate()` ;
+2. vérification du statut, de `next_attempt_at <= now`, du budget de 8 tentatives et de l’âge maximal de 24 h pour une reprise ;
+3. génération d’un `claim_token` UUID unique ;
+4. mise à jour conditionnelle de la distribution : `status = processing`, `claim_token`, `attempt_count + 1`, `last_attempt_at`, effacement de `next_attempt_at` et `dispatch_reserved_until`, avec garde sur `status`, `attempt_count` et `claim_token IS NULL` ;
+5. création de la tentative `processing / result NULL` avec le même `claim_token` ;
+6. toute erreur annule la transaction.
 
-Sur MySQL/MariaDB, `SELECT ... FOR UPDATE` sérialise les workers ; la mise à jour conditionnelle et l’unicité `(distribution_id, attempt_number)` constituent une seconde barrière. SQLite ignore `FOR UPDATE` et sérialise les écritures au niveau de la base ; les tests SQLite valident la garde conditionnelle et l’unicité en exécution séquentielle, sans démontrer une concurrence multi-processus réelle. Cette preuve est réservée au sous-lot 5 sur MySQL/MariaDB.
+Toutes les écritures ultérieures (marquage d’exécution, finalisation, résolution) vérifient le `claim_token` et les conditions d’état. Sur MySQL/MariaDB, `SELECT ... FOR UPDATE` et les mises à jour conditionnelles sérialisent les workers ; SQLite ne démontre que les invariants séquentiels.
 
-Une distribution déjà `processing` ou dans un état terminal n’est jamais retraitée : le job retourne sans nouvelle tentative ni nouvelle exécution.
+### 18.2 Fencing et exécution du canal
 
-### 18.2 Job et exécution du canal
+- `SendNotificationDistribution` transporte uniquement `distributionId` ; il est `ShouldQueueAfterCommit`, `Tries(1)`, `MaxExceptions(1)` et `Timeout(60)`.
+- Le processeur revendique, charge et déchiffre les payloads en mémoire, puis marque atomiquement `execution_started_at` uniquement si le `claim_token` et l’état sont toujours valides.
+- Si le token est invalide, le canal n’est pas appelé.
+- L’exécution du canal est synchrone via `Notification::sendNow()` ; aucune transaction de verrouillage n’est maintenue pendant le rendu ou l’envoi.
+- `NotificationMessage::$id = attemptId` pour le canal interne. `IdempotentDatabaseChannel` vérifie le token et insère dans la même transaction DB via `EncryptedDatabaseNotification` et `EncryptedPayloadCast` ; une collision strictement identique est idempotente, une collision divergente est refusée.
+- Pour l’e-mail, l’adresse normalisée est déchiffrée en mémoire et un `Message-ID` technique déterministe dérivé de `attemptId` est posé comme référence de corrélation uniquement ; il ne constitue pas une garantie anti-doublon.
+- Le token protège les écritures DB mais ne peut pas annuler un envoi SMTP déjà commencé ni un worker suspendu avant l’écriture réseau.
 
-- `SendNotificationDistribution` ne porte que `distributionId` (et les propriétés techniques de queue) ; il est marqué `ShouldQueueAfterCommit`, `Tries(1)` et `MaxExceptions(1)`.
-- Le job appelle `NotificationDistributionProcessor::process()` :
-  - revendication atomique ;
-  - rechargement de la demande et déchiffrement des payloads en mémoire uniquement ;
-  - exécution synchrone du canal via `NotificationChannelExecutor` et `Notification::sendNow()` ;
-  - aucune nouvelle mise en queue Laravel par canal ; `NotificationMessage` n’implémente plus `ShouldQueue`.
-- Pour `email`, le worker envoie à l’adresse normalisée déchiffrée du registre après vérification que l’utilisateur existe encore ; aucune donnée déchiffrée n’est sérialisée dans un job ou une exception.
-- La revendication et l’exécution du canal sont séparées : aucune transaction de verrouillage n’est maintenue pendant le rendu ou l’envoi.
+### 18.3 Classification, finalisation et états
 
-### 18.3 Finalisation et échec
+`NotificationFailureClassifier` classe sans analyser les messages bruts :
 
-`NotificationDistributionFinalizer` met à jour la tentative et la distribution dans une même transaction avec gardes conditionnelles :
+- **temporaire** : SMTP 4xx structuré, HTTP explicitement temporaire ;
+- **définitive** : SMTP 5xx structuré, destinataire/canal indisponible, configuration invalide ;
+- **technique interne** : SQL, deadlock, perte de connexion, chiffrement, payload corrompu ;
+- **incertaine** : tout `TransportException` générique, timeout, perte de connexion non structurée, exception inconnue après début d’exécution.
 
-- succès : tentative `completed / succeeded`, `completed_at`, distribution `succeeded`, `processed_at` ;
-- échec du canal : tentative `completed / failed`, `completed_at`, `result_code = channel_execution_failed`, `result_message` générique assaini, distribution `retry_pending`, `processed_at` inchangé ;
-- les deux mises à jour échouent ensemble en cas de conflit ou d’erreur SQL ; une erreur de persistance n’est jamais convertie en succès ;
-- après un échec de canal persistant, le job lève une `RuntimeException` générique sans contenu sensible, avec `Tries(1)` donc sans retry automatique ;
-- aucune classification temporaire/définitive, aucun backoff, aucun `Uncertain` et aucune réconciliation ne sont introduits au sous-lot 2.
+`NotificationDistributionFinalizer` met à jour tentative et distribution dans une même transaction sous `claim_token` :
 
-## 19. Périmètre des sous-lots suivants
+- succès : tentative `completed / succeeded`, distribution `succeeded`, `processed_at` ; pour l’interne, la notification est enregistrée durablement ; pour l’e-mail, le transport a accepté ou terminé sans exception ; cela ne prouve jamais la livraison dans la boîte du destinataire ;
+- échec temporaire : tentative `completed / failed / temporary`, reprise `retry_pending` avec `next_attempt_at` si budget/âge valides, sinon `definitive_failed` ;
+- échec définitif : tentative `completed / failed / definitive`, distribution `definitive_failed` ;
+- échec interne pré-exécution : `definitive_failed` si déterministe, reprise bornée si concurrence transitoire ;
+- ambiguïté après `execution_started_at` : tentative `completed / uncertain` et distribution `uncertain`, sans reprise automatique ;
+- toute erreur de persistance remonte une `RuntimeException` générique et n’est jamais convertie en succès.
 
-- **Sous-lot 3** : classification des erreurs, reprises/backoff, `uncertain`, `notification_reconciliations`.
-- **Sous-lot 4** : commandes Artisan d’exploitation, autorisations et audit, purge contrôlée selon rétention configurable (12 mois par défaut, incertaines conservées jusqu’à résolution), ré-encryption opérationnelle.
+## 19. Politique de retry
+
+Configuration `config/notifications.php` :
+
+```php
+'retry' => [
+    'max_attempts' => 8,
+    'base_delay_seconds' => 60,
+    'multiplier' => 2,
+    'max_delay_seconds' => 3600,
+    'jitter_ratio' => 0.25,
+    'max_age_seconds' => 86400,
+],
+```
+
+- 8 tentatives au total, une tentative terminée n’est jamais rouverte ; une reprise crée toujours une nouvelle tentative `attempt_number + 1`.
+- Délais de base : 60, 120, 240, 480, 960, 1 920, 3 600 secondes, plafonnés à 3 600 secondes.
+- Jitter déterministe dérivé de `SHA-256(distribution_id | attempt_number)` dans `[0, 0.25]`, plafonné avec le délai maximal.
+- Durée maximale de 24 heures depuis `created_at` ; au-delà ou à la 8e tentative échouée, passage en `definitive_failed`.
+- `next_attempt_at` est persistant et constitue la source de vérité ; le job différé Laravel n’est qu’un transport.
+- Aucun retry automatique pour `uncertain`, `definitive_failed` ou `succeeded`.
+
+## 20. Récupération des distributions `planned`
+
+`notification_distributions` porte `last_dispatched_at`, `dispatch_count` et `dispatch_reserved_until`. Le scheduler réserve atomiquement une distribution `planned` ou `retry_pending` due si aucune réservation active n’existe, puis émet un job après commit. Une réservation active empêche la maintenance de réémettre tant que le job est supposé présent dans la queue ; après expiration, la maintenance peut réémettre. Plusieurs jobs identiques peuvent coexister, mais la revendication atomique garantit qu’un seul obtient `processing` et que les doublons sont des no-op. Un échec de dispatch ne déclare jamais la distribution traitée et libère la réservation si possible.
+
+## 21. Détection des blocages et réconciliation
+
+La détection `stale` utilise exclusivement :
+
+- `execution_started_at <= cutoff` si `execution_started_at IS NOT NULL` ;
+- `started_at <= cutoff` sinon ;
+
+soit `COALESCE(execution_started_at, started_at) <= cutoff`, jamais `started_at <= cutoff OR execution_started_at <= cutoff`.
+
+- Stale avant `execution_started_at` : tentative clôturée `completed / failed / internal` (`worker_interrupted_before_execution`), distribution `retry_pending` ou `definitive_failed`, enregistrement de réconciliation système.
+- Stale après `execution_started_at`, canal interne : vérification de `notifications.id = attemptId` sous verrou ; présence → succès confirmé ; absence → non-envoi confirmé et reprise bornée ou échec terminal.
+- Stale après `execution_started_at`, canal e-mail : tentative `completed / uncertain`, distribution `uncertain`, décision `unresolved`, aucun renvoi automatique.
+- Résolutions explicites : `confirmed_succeeded` (preuve du succès contractuel), `confirmed_not_sent_retry` (preuve de non-envoi + preuve de quiescence + budget/âge), `confirmed_not_sent_terminal` (preuve de non-envoi + quiescence), `keep_uncertain`. Acteur, décision, justification, preuve et dates sont conservés dans `notification_reconciliations`. Le résultat historique de la tentative n’est jamais réécrit. L’application trace la preuve de quiescence mais ne peut pas vérifier seule l’arrêt d’un processus externe.
+
+## 22. Limites du fencing et sémantique d’échec
+
+Le `claim_token` empêche toute écriture DB par un ancien worker après changement de propriétaire ou réconciliation. Pour le canal interne, l’insertion est dans la même transaction DB que la vérification du token, ce qui fournit un fencing renforcé et une idempotence par `attemptId`. Pour l’e-mail, aucune transaction DB ne peut annuler un appel SMTP en cours ou un processus suspendu avant l’écriture réseau : une distribution e-mail `uncertain` n’est jamais réémise automatiquement, et `confirmed_not_sent` exige une preuve de quiescence. Aucune garantie exactly-once e-mail n’est revendiquée.
+
+## 23. Timeouts et paramètres d’exploitation à vérifier
+
+Valeurs de référence : timeout job 60 s, timeout SMTP 30 s, `retry_after >= 90 s` et strictement supérieur au timeout effectif du worker avec marge, `stale_after = 600 s`.
+
+`config/queue.php` ne suffit pas à garantir la cohérence en production. Au déploiement, vérifier :
+
+- le timeout effectif des jobs et les options réelles de `queue:work --timeout` ;
+- `retry_after` réel de chaque connexion de queue ;
+- `stopwaitsecs` Supervisor et les délais d’arrêt systemd/container ;
+- `max_execution_time` PHP CLI et tout `request_terminate_timeout` éventuel ;
+- le timeout SMTP réel du mailer configuré, y compris surcharges d’environnement ;
+- la présence de `#[Tries(1)]`, `#[Timeout(60)]` et du payload minimal dans les jobs.
+
+Le timeout effectif du worker ne doit pas interrompre prématurément le job ; `stale_after` reste très supérieur à l’ensemble.
+
+## 24. Périmètre des sous-lots suivants
+
+- **Sous-lot 4** : commandes Artisan d’exploitation, autorisations et audit, purge contrôlée selon rétention configurable (12 mois par défaut, incertaines conservées jusqu’à résolution), ré-encryption opérationnelle, branchement du scheduler de maintenance.
 - **Sous-lot 5** : tests multi-processus MySQL/MariaDB, documentation finale, vérifications CI PHP 8.4/8.5 et audit final.

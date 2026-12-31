@@ -4,9 +4,10 @@ namespace Tests\Feature\Shared\Notifications;
 
 use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Models\NotificationAttempt;
-use App\Shared\Notifications\Models\NotificationDistribution;
 use App\Shared\Notifications\Models\NotificationReconciliation;
 use App\Shared\Notifications\Services\NotificationDistributionClaimer;
+use App\Shared\Notifications\Services\NotificationDistributionExecutionGuard;
+use App\Shared\Notifications\Services\NotificationDistributionFinalizer;
 use App\Shared\Notifications\Services\NotificationReconciliationService;
 use App\Shared\Notifications\Support\NotificationAttemptResult;
 use App\Shared\Notifications\Support\NotificationAttemptStatus;
@@ -17,7 +18,6 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
-use Illuminate\Support\Str;
 use LogicException;
 
 class NotificationReconciliationSchemaTest extends NotificationDeliveryTestCase
@@ -64,9 +64,9 @@ class NotificationReconciliationSchemaTest extends NotificationDeliveryTestCase
         $claim = $this->app->make(NotificationDistributionClaimer::class)->claim($distributionId);
         $this->assertNotNull($claim);
 
-        $this->app->make(\App\Shared\Notifications\Services\NotificationDistributionExecutionGuard::class)
+        $this->app->make(NotificationDistributionExecutionGuard::class)
             ->markExecutionStarted($claim);
-        $this->app->make(\App\Shared\Notifications\Services\NotificationDistributionFinalizer::class)
+        $this->app->make(NotificationDistributionFinalizer::class)
             ->markUncertain($claim, 'transport_ambiguous', 'Issue indéterminée.');
         $this->app->make(NotificationReconciliationService::class)->resolveUncertain(
             $distributionId,
@@ -162,6 +162,26 @@ class NotificationReconciliationSchemaTest extends NotificationDeliveryTestCase
         $this->assertTrue(Schema::hasColumn('notification_distributions', 'claim_token'));
     }
 
+    public function test_resilience_fields_rollback_fails_closed_when_dispatch_data_exists(): void
+    {
+        Queue::fake();
+        $recipient = $this->createRecipient('rollback-resilience@example.test');
+        $this->dispatch($this->request(
+            userId: $recipient->id,
+            channels: [NotificationChannel::Internal],
+        ));
+
+        $migration = require database_path('migrations/2026_12_19_000006_add_resilience_fields_to_notification_processing.php');
+
+        try {
+            $migration->down();
+            $this->fail('Le rollback doit être refusé lorsqu’une réservation de dispatch existe.');
+        } catch (LogicException) {
+            $this->assertTrue(Schema::hasColumn('notification_distributions', 'dispatch_reserved_until'));
+            $this->assertTrue(Schema::hasColumn('notification_attempts', 'failure_category'));
+        }
+    }
+
     public function test_reconciliation_rollback_fails_closed_when_decisions_exist(): void
     {
         Queue::fake();
@@ -174,9 +194,9 @@ class NotificationReconciliationSchemaTest extends NotificationDeliveryTestCase
         $claim = $this->app->make(NotificationDistributionClaimer::class)->claim($distributionId);
         $this->assertNotNull($claim);
 
-        $this->app->make(\App\Shared\Notifications\Services\NotificationDistributionExecutionGuard::class)
+        $this->app->make(NotificationDistributionExecutionGuard::class)
             ->markExecutionStarted($claim);
-        $this->app->make(\App\Shared\Notifications\Services\NotificationDistributionFinalizer::class)
+        $this->app->make(NotificationDistributionFinalizer::class)
             ->markUncertain($claim, 'transport_ambiguous', 'Issue indéterminée.');
         $this->app->make(NotificationReconciliationService::class)->resolveUncertain(
             $distributionId,
