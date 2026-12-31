@@ -32,6 +32,7 @@ class NotificationOperationalCommandsTest extends NotificationDeliveryTestCase
                 'driver' => 'array',
                 'serialize' => false,
             ],
+            'notifications.maintenance.max_batch_size' => 1000,
             'notifications.operations.status_cache_store' => 'array',
             'notifications.operations.schedule_lock_store' => null,
             'notifications.operations.schedule_on_one_server' => false,
@@ -369,11 +370,20 @@ class NotificationOperationalCommandsTest extends NotificationDeliveryTestCase
             'notifications:expire-retries',
             'notifications:reconcile',
         ] as $command) {
-            foreach (['0', '-1', 'abc'] as $invalidLimit) {
+            foreach ([
+                '0',
+                '-1',
+                'abc',
+                '1.5',
+                '1000.5',
+                '1e3',
+                '1001',
+                '999999999999999999999999',
+            ] as $invalidLimit) {
                 $exit = Artisan::call($command, ['--limit' => $invalidLimit]);
                 $output = Artisan::output();
 
-                $this->assertSame(2, $exit, $command);
+                $this->assertSame(2, $exit, $command.' limite '.$invalidLimit);
                 $this->assertStringContainsString('Option --limit invalide', $output);
             }
         }
@@ -437,5 +447,185 @@ class NotificationOperationalCommandsTest extends NotificationDeliveryTestCase
 
         Cache::store('array')->put('probe', true);
         $this->assertTrue(Cache::store('array')->get('probe'));
+    }
+
+    public function test_limit_accepts_configured_maximum_and_rejects_value_above_bound(): void
+    {
+        Queue::fake();
+        $commands = [
+            'notifications:maintenance',
+            'notifications:dispatch-due',
+            'notifications:expire-retries',
+            'notifications:reconcile',
+        ];
+
+        foreach ($commands as $command) {
+            $accepted = $this->callJson($command, ['--limit' => '1000']);
+            $this->assertSame(0, $accepted['exit'], $command);
+            $this->assertSame('success', $accepted['payload']['status'], $command);
+
+            $rejected = $this->callJson($command, ['--limit' => '1001']);
+            $this->assertSame(2, $rejected['exit'], $command);
+            $this->assertSame('error', $rejected['payload']['status'], $command);
+        }
+
+        config()->set('notifications.maintenance.max_batch_size', 250);
+
+        foreach ($commands as $command) {
+            $accepted = $this->callJson($command, ['--limit' => '250']);
+            $this->assertSame(0, $accepted['exit'], $command);
+
+            $rejected = $this->callJson($command, ['--limit' => '251']);
+            $this->assertSame(2, $rejected['exit'], $command);
+        }
+
+        config()->set('notifications.maintenance.max_batch_size', 'invalid');
+
+        $fallback = $this->callJson('notifications:maintenance', ['--limit' => '1001']);
+        $this->assertSame(2, $fallback['exit']);
+        $this->assertSame('error', $fallback['payload']['status']);
+    }
+
+    public function test_partial_maintenance_failure_preserves_partial_work_does_not_record_success_and_relaunch_is_idempotent(): void
+    {
+        Queue::fake();
+
+        $initial = $this->callJson('notifications:maintenance');
+        $this->assertSame(0, $initial['exit']);
+        $initialTimestamp = $this->callJson('notifications:status')['payload']['last_maintenance_at'];
+        $this->assertSame(Carbon::now()->toIso8601String(), $initialTimestamp);
+
+        Carbon::setTestNow('2026-05-01 12:05:00');
+
+        $exhausted = $this->plannedDistribution('partial-exhausted@example.test');
+        DB::table('notification_distributions')->where('id', $exhausted['distributionId'])->update([
+            'status' => NotificationDistributionStatus::RetryPending->value,
+            'attempt_count' => 8,
+            'next_attempt_at' => Carbon::now()->addHour(),
+            'dispatch_reserved_until' => Carbon::now()->addHour(),
+            'claim_token' => null,
+        ]);
+
+        $stale = $this->plannedDistribution('partial-stale@example.test');
+        $claim = $this->app->make(NotificationDistributionClaimer::class)->claim($stale['distributionId']);
+        $this->assertNotNull($claim);
+        $this->assertTrue(
+            $this->app->make(NotificationDistributionExecutionGuard::class)->markExecutionStarted($claim),
+        );
+        $old = Carbon::now()->subHours(2);
+        DB::table('notification_attempts')->where('id', $claim->attemptId)->update([
+            'started_at' => $old,
+            'execution_started_at' => null,
+        ]);
+        DB::table('notification_distributions')->where('id', $stale['distributionId'])->update([
+            'last_attempt_at' => $old,
+        ]);
+
+        DB::unprepared(
+            "CREATE TRIGGER notification_attempts_maintenance_failure_guard
+            BEFORE UPDATE ON notification_attempts
+            BEGIN
+                SELECT RAISE(ABORT, 'sql-secret-partial-maintenance');
+            END;",
+        );
+
+        $failed = $this->callJson('notifications:maintenance');
+        $this->assertSame(1, $failed['exit']);
+        $this->assertSame('error', $failed['payload']['status']);
+        $this->assertStringNotContainsString('sql-secret', $failed['raw']);
+        $this->assertStringNotContainsString('notification_attempts', $failed['raw']);
+
+        $this->assertSame(
+            NotificationDistributionStatus::DefinitiveFailed,
+            NotificationDistribution::query()->findOrFail($exhausted['distributionId'])->status,
+        );
+        $this->assertSame(
+            NotificationDistributionStatus::Processing,
+            NotificationDistribution::query()->findOrFail($stale['distributionId'])->status,
+        );
+        $failedStatus = $this->callJson('notifications:status');
+        $this->assertSame($initialTimestamp, $failedStatus['payload']['last_maintenance_at']);
+
+        DB::unprepared('DROP TRIGGER notification_attempts_maintenance_failure_guard');
+
+        $relaunch = $this->callJson('notifications:maintenance');
+        $this->assertSame(0, $relaunch['exit']);
+        $this->assertSame(0, $relaunch['payload']['expired']);
+        $this->assertSame(1, $relaunch['payload']['reconciled']);
+        $this->assertSame(0, $relaunch['payload']['dispatched']);
+        $this->assertSame(
+            NotificationDistributionStatus::RetryPending,
+            NotificationDistribution::query()->findOrFail($stale['distributionId'])->status,
+        );
+        $this->assertSame(
+            Carbon::now()->toIso8601String(),
+            $this->callJson('notifications:status')['payload']['last_maintenance_at'],
+        );
+
+        $repeat = $this->callJson('notifications:maintenance');
+        $this->assertSame(0, $repeat['exit']);
+        $this->assertSame(0, $repeat['payload']['expired']);
+        $this->assertSame(0, $repeat['payload']['reconciled']);
+        $this->assertSame(0, $repeat['payload']['dispatched']);
+    }
+
+    public function test_status_overdue_uses_a_common_active_reservation_rule_for_planned_and_retry_pending(): void
+    {
+        Queue::fake();
+        $now = Carbon::now();
+        $old = $now->copy()->subHours(2);
+        $future = $now->copy()->addHour();
+        $past = $now->copy()->subHour();
+
+        $make = function (array $update) use ($old): void {
+            $state = $this->plannedDistribution('overdue-'.uniqid().'@example.test');
+            DB::table('notification_distributions')->where('id', $state['distributionId'])->update([
+                'created_at' => $old,
+                ...$update,
+            ]);
+        };
+
+        // Planned : retard si échéance ancienne et réservation absente ou expirée.
+        $make(['dispatch_reserved_until' => null]);
+        $make(['dispatch_reserved_until' => $future]);
+        $make(['dispatch_reserved_until' => $past]);
+        $make([
+            'dispatch_reserved_until' => null,
+            'created_at' => $now,
+        ]);
+
+        // Retry pending : retard si échéance passée/nulle et réservation absente ou expirée.
+        $make([
+            'status' => NotificationDistributionStatus::RetryPending->value,
+            'next_attempt_at' => $past,
+            'dispatch_reserved_until' => null,
+        ]);
+        $make([
+            'status' => NotificationDistributionStatus::RetryPending->value,
+            'next_attempt_at' => $past,
+            'dispatch_reserved_until' => $future,
+        ]);
+        $make([
+            'status' => NotificationDistributionStatus::RetryPending->value,
+            'next_attempt_at' => $past,
+            'dispatch_reserved_until' => $past,
+        ]);
+        $make([
+            'status' => NotificationDistributionStatus::RetryPending->value,
+            'next_attempt_at' => $future,
+            'dispatch_reserved_until' => null,
+        ]);
+        $make([
+            'status' => NotificationDistributionStatus::RetryPending->value,
+            'next_attempt_at' => null,
+            'dispatch_reserved_until' => null,
+        ]);
+
+        $status = $this->callJson('notifications:status');
+
+        $this->assertSame(0, $status['exit']);
+        $this->assertSame(5, $status['payload']['overdue']);
+        $this->assertSame(4, $status['payload']['distributions']['planned']);
+        $this->assertSame(5, $status['payload']['distributions']['retry_pending']);
     }
 }

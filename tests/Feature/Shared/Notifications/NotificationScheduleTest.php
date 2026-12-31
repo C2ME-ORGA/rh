@@ -106,6 +106,7 @@ class NotificationScheduleTest extends TestCase
         foreach ([
             ['store' => 'array', 'on_one_server' => true],
             ['store' => 'file', 'on_one_server' => true],
+            ['store' => 'missing_store', 'on_one_server' => true],
             ['store' => 'database', 'on_one_server' => false],
             ['store' => null, 'on_one_server' => true],
         ] as $case) {
@@ -119,6 +120,41 @@ class NotificationScheduleTest extends TestCase
 
             foreach ($this->notificationEvents($schedule) as $event) {
                 $this->assertFalse($event->onOneServer, var_export($case, true));
+            }
+        }
+    }
+
+    public function test_overlap_mutex_blocks_concurrent_local_execution_and_uses_configured_expiration(): void
+    {
+        config()->set('notifications.operations.schedule_overlap_expires_minutes', 15);
+
+        $schedule = new Schedule;
+        NotificationSchedule::register($schedule);
+        $event = $this->notificationEvents($schedule)[0];
+
+        $this->assertSame(15, $event->expiresAt);
+
+        try {
+            $this->assertTrue($event->mutex->create($event));
+            $this->assertTrue($event->mutex->exists($event));
+            $this->assertFalse($event->mutex->create($event));
+        } finally {
+            $event->mutex->forget($event);
+        }
+
+        $this->assertFalse($event->mutex->exists($event));
+    }
+
+    public function test_invalid_runtime_overlap_expiration_falls_back_to_safe_default(): void
+    {
+        foreach ([0, -5, 'abc', null] as $invalidExpiration) {
+            config()->set('notifications.operations.schedule_overlap_expires_minutes', $invalidExpiration);
+
+            $schedule = new Schedule;
+            NotificationSchedule::register($schedule);
+
+            foreach ($this->notificationEvents($schedule) as $event) {
+                $this->assertSame(10, $event->expiresAt, var_export($invalidExpiration, true));
             }
         }
     }

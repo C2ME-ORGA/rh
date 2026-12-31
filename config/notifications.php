@@ -1,5 +1,30 @@
 <?php
 
+$reconciliationBatchSize = 100;
+$maxBatchSize = filter_var(
+    env('NOTIFICATIONS_MAINTENANCE_MAX_BATCH_SIZE', 1000),
+    FILTER_VALIDATE_INT,
+    ['options' => ['min_range' => 1]],
+);
+
+if ($maxBatchSize === false || $maxBatchSize < $reconciliationBatchSize) {
+    throw new InvalidArgumentException(
+        'notifications.maintenance.max_batch_size doit être un entier strictement positif supérieur ou égal à notifications.reconciliation.batch_size.',
+    );
+}
+
+$scheduleOverlapExpiresMinutes = filter_var(
+    env('NOTIFICATIONS_SCHEDULE_OVERLAP_EXPIRES_MINUTES', 10),
+    FILTER_VALIDATE_INT,
+    ['options' => ['min_range' => 1]],
+);
+
+if ($scheduleOverlapExpiresMinutes === false) {
+    throw new InvalidArgumentException(
+        'notifications.operations.schedule_overlap_expires_minutes doit être un entier strictement positif.',
+    );
+}
+
 return [
 
     /*
@@ -37,7 +62,11 @@ return [
 
     'reconciliation' => [
         'stale_after_seconds' => 600,
-        'batch_size' => 100,
+        'batch_size' => $reconciliationBatchSize,
+    ],
+
+    'maintenance' => [
+        'max_batch_size' => (int) $maxBatchSize,
     ],
 
     'dispatch' => [
@@ -49,7 +78,7 @@ return [
         'last_maintenance_cache_key' => 'notifications:maintenance:last_cycle',
         'schedule_lock_store' => env('NOTIFICATIONS_SCHEDULE_LOCK_STORE'),
         'schedule_on_one_server' => (bool) env('NOTIFICATIONS_SCHEDULE_ON_ONE_SERVER', false),
-        'schedule_overlap_expires_minutes' => (int) env('NOTIFICATIONS_SCHEDULE_OVERLAP_EXPIRES_MINUTES', 10),
+        'schedule_overlap_expires_minutes' => (int) $scheduleOverlapExpiresMinutes,
     ],
 
     'schedule' => [

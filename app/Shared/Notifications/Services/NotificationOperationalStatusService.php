@@ -38,9 +38,23 @@ final class NotificationOperationalStatusService
         $counts = [];
 
         foreach (NotificationDistributionStatus::cases() as $status) {
-            $counts[$status->value] = NotificationDistribution::query()
-                ->where('status', $status->value)
-                ->count();
+            $counts[$status->value] = 0;
+        }
+
+        $groupedCounts = NotificationDistribution::query()
+            ->selectRaw('status, COUNT(*) as aggregate')
+            ->groupBy('status')
+            ->pluck('aggregate', 'status');
+        $total = 0;
+
+        foreach ($groupedCounts as $status => $aggregate) {
+            $count = (int) $aggregate;
+            $total += $count;
+            $statusValue = (string) $status;
+
+            if (array_key_exists($statusValue, $counts)) {
+                $counts[$statusValue] = $count;
+            }
         }
 
         $overdue = NotificationDistribution::query()
@@ -51,14 +65,14 @@ final class NotificationOperationalStatusService
                             $query->whereNull('next_attempt_at')
                                 ->orWhere('next_attempt_at', '<=', $now);
                         });
-                })->orWhere(function (Builder $query) use ($now, $cutoff): void {
+                })->orWhere(function (Builder $query) use ($cutoff): void {
                     $query->where('status', NotificationDistributionStatus::Planned->value)
-                        ->where('created_at', '<=', $cutoff)
-                        ->where(function (Builder $query) use ($now): void {
-                            $query->whereNull('dispatch_reserved_until')
-                                ->orWhere('dispatch_reserved_until', '<=', $now);
-                        });
+                        ->where('created_at', '<=', $cutoff);
                 });
+            })
+            ->where(function (Builder $query) use ($now): void {
+                $query->whereNull('dispatch_reserved_until')
+                    ->orWhere('dispatch_reserved_until', '<=', $now);
             })
             ->count();
 
@@ -76,7 +90,7 @@ final class NotificationOperationalStatusService
         return [
             'requests' => NotificationRequest::query()->count(),
             'attempts' => NotificationAttempt::query()->count(),
-            'distributions_total' => NotificationDistribution::query()->count(),
+            'distributions_total' => $total,
             'distributions' => $counts,
             'overdue' => $overdue,
             'stale' => $stale,

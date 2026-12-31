@@ -587,9 +587,11 @@ Les commandes sont enregistrées par `NotificationServiceProvider` et réutilise
 | `notifications:status` | `--json` | Affiche une synthèse technique en lecture seule du registre, des distributions, des tentatives, des retards, des distributions stale et de la date du dernier cycle de maintenance. | `0` diagnostic réussi, `1` erreur technique |
 | `notifications:resolve-uncertain` | `distribution` (argument UUID), `--actor=`, `--decision=`, `--justification=`, `--evidence-reference=`, `--worker-quiescence-reference=`, `--worker-quiescence-confirmed-at=`, `--force`, `--json` | Enregistre une résolution explicite d’une distribution `uncertain` via `NotificationReconciliationService::resolveUncertain()`. L’acteur doit être un utilisateur existant portant le rôle système `technical_admin`. | `0` succès, `1` refus fonctionnel ou technique, `2` paramètre invalide |
 
-`--limit` doit être un entier strictement positif ; il borne le nombre d’éléments traités par phase. Sans option, la valeur de configuration `notifications.reconciliation.batch_size` est utilisée. Les erreurs techniques sont converties en messages génériques : aucune sortie ne contient d’exception SQL, de bindings, de table, de contenu, d’adresse e-mail, de payload déchiffré, de secret ou de clé.
+`--limit` doit être un entier strictement positif compris entre `1` et `notifications.maintenance.max_batch_size` (1 000 par défaut, variable d’environnement `NOTIFICATIONS_MAINTENANCE_MAX_BATCH_SIZE`). La configuration est validée au chargement : la borne doit être un entier strictement positif supérieur ou égal à `notifications.reconciliation.batch_size` (100) ; une valeur d’environnement invalide fait échouer le chargement au lieu de désactiver silencieusement la protection. Sans option, la valeur de configuration `notifications.reconciliation.batch_size` est utilisée. Les erreurs techniques sont converties en messages génériques : aucune sortie ne contient d’exception SQL, de bindings, de table, de contenu, d’adresse e-mail, de payload déchiffré, de secret ou de clé.
 
 `--json` produit une enveloppe `{"status":"success",...}` ou `{"status":"error","error":"..."}` exploitable par un script. Les erreurs de paramètre retournent le code `2`, les erreurs techniques ou refus fonctionnels le code `1`.
+
+Les phases de `notifications:maintenance` sont exécutées séquentiellement dans l’ordre expiration, réconciliation, dispatch. En cas d’échec partiel, les phases déjà validées restent acquises et transactionnelles, la commande retourne `1` avec un message générique, aucune date de dernier cycle réussi n’est enregistrée, et une relance est idempotente sans double traitement garanti par les réservations et mises à jour conditionnelles existantes.
 
 ### 25.2 Planification Laravel
 
@@ -603,10 +605,11 @@ Le scheduler natif est enregistré par `NotificationSchedule` lorsque `Schedule`
 Les commandes dédiées `notifications:dispatch-due`, `notifications:expire-retries` et `notifications:reconcile` ne sont pas planifiées en parallèle : leur exécution est couverte par le cycle complet de maintenance toutes les minutes, ce qui satisfait ou dépasse les cibles de 5 minutes sans double traitement. Elles restent disponibles pour une intervention ciblée manuelle.
 
 - `NOTIFICATIONS_SCHEDULE_ENABLED=false` désactive l’enregistrement des tâches.
-- Chaque tâche utilise `withoutOverlapping()` avec une expiration configurable via `NOTIFICATIONS_SCHEDULE_OVERLAP_EXPIRES_MINUTES` (10 minutes par défaut).
+- Chaque tâche utilise `withoutOverlapping()` avec une expiration configurable via `NOTIFICATIONS_SCHEDULE_OVERLAP_EXPIRES_MINUTES` (10 minutes par défaut, entier strictement positif validé au chargement de la configuration). Une valeur d’environnement invalide fait échouer le chargement ; une valeur runtime corrompue retombe sur 10 minutes. Le mutex Laravel n’est pas renouvelé automatiquement pendant une exécution : si un cycle de maintenance dépasse l’expiration configurée, une seconde exécution peut démarrer. Il faut donc dimensionner cette expiration au-dessus du temps maximal observé d’un cycle (en tenant compte de `--limit` et de `max_batch_size`), surveiller la durée réelle et ne jamais considérer le mutex scheduler comme l’unique protection des données : les verrous et mises à jour atomiques des services métier restent la protection transactionnelle.
 - `NOTIFICATIONS_SCHEDULE_LOCK_STORE` permet de désigner un store de cache partagé explicitement configuré (`redis`, `database`, `memcached` ou `dynamodb`). Sans store partagé explicitement configuré, `withoutOverlapping()` s’appuie sur le store de cache par défaut et ne protège que les workers partageant ce store.
 - `NOTIFICATIONS_SCHEDULE_ON_ONE_SERVER=true` n’active `onOneServer()` que si `NOTIFICATIONS_SCHEDULE_LOCK_STORE` désigne un store partagé valide parmi les drivers ci-dessus. Sinon la protection distribuée est ignorée et le comportement reste limité au verrouillage local ou au store par défaut. Aucun Redis supplémentaire n’est imposé par le code ; le store doit être choisi et opéré selon l’infrastructure existante.
-- Les tests SQLite ne démontrent pas le verrouillage distribué réel : celui-ci dépend du store de cache partagé effectivement déployé et reste à valider en exploitation multi-serveurs.
+- Si le store partagé configuré est indisponible, les opérations de verrouillage peuvent échouer et empêcher la planification protégée : la disponibilité du store doit être supervisée. Aucune validation multi-processus réelle ni bascule automatique vers un mode non protégé n’est implémentée.
+- Les tests SQLite et le cache `array` valident la configuration, l’expiration déclarée et le verrouillage local séquentiel ; ils ne démontrent pas le verrouillage distribué réel, qui dépend du store de cache partagé effectivement déployé et reste à valider en exploitation multi-serveurs.
 
 Prérequis d’exploitation : un cron système ou un service équivalent doit exécuter `php artisan schedule:run` toutes les minutes (ou `php artisan schedule:work` en environnement adapté), les workers de queue doivent consommer la connexion configurée, les migrations doivent être appliquées et si `onOneServer()` est activé, le store de cache partagé doit être atteignable par tous les serveurs.
 
@@ -615,13 +618,15 @@ Prérequis d’exploitation : un cron système ou un service équivalent doit ex
 La commande retourne uniquement des compteurs et des dates techniques :
 
 - nombre de demandes (`notification_requests`) et de tentatives (`notification_attempts`) ;
-- nombre de distributions par état (`planned`, `processing`, `succeeded`, `retry_pending`, `definitive_failed`, `uncertain`) ;
-- nombre de distributions en retard : `retry_pending` dont `next_attempt_at` est null ou échu, ou `planned` plus ancienne que `stale_after_seconds` sans réservation de dispatch active ;
+- nombre de distributions par état (`planned`, `processing`, `succeeded`, `retry_pending`, `definitive_failed`, `uncertain`), obtenu par une requête `GROUP BY status` portable SQLite/MySQL/MariaDB ;
+- nombre de distributions en retard : règle commune aux deux statuts — une distribution est overdue si elle est `retry_pending` avec `next_attempt_at` null ou échu, ou `planned` plus ancienne que `stale_after_seconds`, **et** qu’elle ne bénéficie pas d’une réservation de dispatch active (`dispatch_reserved_until` null ou échu) ;
 - nombre de distributions stale : `processing` dont une tentative `processing` vérifie `COALESCE(execution_started_at, started_at) <= now - stale_after_seconds` ;
 - nombre de distributions `uncertain` ;
 - date ISO 8601 du dernier cycle de maintenance réussi si la trace est disponible.
 
-La date du dernier cycle est stockée de façon best-effort dans le cache sous la clé `notifications:maintenance:last_cycle` (store optionnel `NOTIFICATIONS_OPERATIONS_CACHE_STORE`). Une indisponibilité de ce cache optionnel rend uniquement la date indisponible sans faire échouer le diagnostic. La commande ne lit jamais les payloads, les contenus, les adresses e-mail ou les secrets.
+La date du dernier cycle est stockée de façon best-effort dans le cache sous la clé `notifications:maintenance:last_cycle` (store optionnel `NOTIFICATIONS_OPERATIONS_CACHE_STORE`). Elle n’est enregistrée qu’après retour réussi des trois phases du cycle complet ; elle n’est pas mise à jour lors d’un échec partiel. Une indisponibilité de ce cache optionnel rend uniquement la date indisponible sans faire échouer le diagnostic. La commande ne lit jamais les payloads, les contenus, les adresses e-mail ou les secrets.
+
+Le diagnostic effectue cinq requêtes SQL de comptage (groupes de statuts, demandes, tentatives, overdue, stale) avec les index de statut, `(status, next_attempt_at)` et `(status, dispatch_reserved_until)` existants. Les comptages globaux de demandes et tentatives restent des `COUNT(*)` susceptibles d’être coûteux sur de très gros volumes ; aucune estimation approximative ni cache obligatoire n’est introduit.
 
 ### 25.4 États, maintenance et réconciliation
 
@@ -631,13 +636,14 @@ La date du dernier cycle est stockée de façon best-effort dans le cache sous l
 - `uncertain` : aucune réémission automatique. Seule une résolution explicite via `notifications:resolve-uncertain` ou `NotificationReconciliationService::resolveUncertain()` peut enregistrer une décision motivée et prouvée.
 - `succeeded` et `definitive_failed` : aucune reprise automatique.
 
-La résolution manuelle respecte les décisions existantes : `confirmed_succeeded` exige une preuve, `confirmed_not_sent_retry` et `confirmed_not_sent_terminal` exigent en plus une preuve de quiescence et sa date, `keep_uncertain` conserve l’état sans renvoi. Les transitions, `claim_token`, budget de tentatives, âge maximal, historique des tentatives et historique des réconciliations restent inchangés et ne peuvent pas être contournés par une mise à jour directe du statut. Aucune commande ne permet de supprimer l’historique ni de forcer arbitrairement un succès sans justification et preuve.
+La résolution manuelle respecte les décisions existantes : `confirmed_succeeded` exige une preuve, `confirmed_not_sent_retry` et `confirmed_not_sent_terminal` exigent en plus une preuve de quiescence et sa date, `keep_uncertain` conserve l’état sans renvoi. La date `--worker-quiescence-confirmed-at` accepte uniquement le format ISO 8601 strict documenté `YYYY-MM-DDTHH:MM:SS±HH:MM` ou `YYYY-MM-DDTHH:MM:SSZ`, refuse les expressions relatives et les dates futures, puis normalise l’instant dans le fuseau `app.timezone`. Les transitions, `claim_token`, budget de tentatives, âge maximal, historique des tentatives et historique des réconciliations restent inchangés et ne peuvent pas être contournés par une mise à jour directe du statut. Aucune commande ne permet de supprimer l’historique ni de forcer arbitrairement un succès sans justification et preuve.
 
 ### 25.5 Sécurité des opérations
 
-- Les commandes CLI sont destinées aux processus système et administrateurs techniques disposant d’un accès serveur autorisé ; aucune opération n’est exposée par une route applicative.
-- `notifications:resolve-uncertain` vérifie côté serveur que l’acteur déclaré existe et possède le rôle système `technical_admin` via le service d’autorisation existant. Aucun second système de permissions n’est créé. L’option `--force` supprime uniquement la confirmation interactive ; elle ne contourne ni le contrôle de rôle, ni les validations de preuve, ni la transaction du service.
+- Les commandes CLI sont destinées aux processus système et administrateurs techniques disposant d’un accès serveur autorisé ; aucune opération n’est exposée par une route applicative. L’identité de l’opérateur reste déclarative (adresse d’un compte `technical_admin` fournie en argument) et repose sur la restriction de l’accès serveur/CLI ; il ne s’agit pas d’une authentification applicative forte.
+- `notifications:resolve-uncertain` vérifie côté serveur que l’acteur déclaré existe et possède le rôle système `technical_admin` via le service d’autorisation existant, avant la confirmation puis de nouveau immédiatement avant l’appel à `resolveUncertain()` (rechargement de l’acteur depuis la base, contrôle d’existence et de rôle). Aucun second système de permissions n’est créé. L’option `--force` supprime uniquement la confirmation interactive ; elle ne contourne ni le contrôle de rôle initial, ni la revalidation, ni les validations de preuve, ni la transaction du service.
 - Sans `--force`, la résolution exige une confirmation interactive et refuse une exécution non interactive.
+- Une révocation de rôle ou une suppression de compte entre la confirmation et l’exécution est refusée par la revalidation. Une fenêtre résiduelle subsiste entre cette revalidation et la transaction de `resolveUncertain()` ; le service de réconciliation ne porte pas de contrôle d’autorisation et son contrat public n’est pas modifié.
 - Les sorties CLI, JSON et les journaux n’exposent ni payload, ni contenu déchiffré, ni adresse e-mail, ni justification ou preuve d’exploitation, ni SQL/bindings, ni secret ou `APP_KEY`.
 - Opérations interdites : mise à jour directe des statuts de distribution, suppression de tentatives ou de réconciliations, réémission automatique d’un e-mail `uncertain`, résolution sans preuve de quiescence lorsqu’elle est requise, exposition de données déchiffrées ou de secrets dans les sorties.
 
@@ -671,7 +677,7 @@ php artisan notifications:resolve-uncertain 00000000-0000-4000-8000-000000000000
   --evidence-reference=provider:ticket-123
 ```
 
-Pour un non-envoi confirmé avec reprise, ajouter `--worker-quiescence-reference=...` et `--worker-quiescence-confirmed-at=...` en format ISO 8601. En environnement non interactif autorisé, ajouter `--force` après validation de l’acteur et des preuves. Exemple de planification système :
+Pour un non-envoi confirmé avec reprise, ajouter `--worker-quiescence-reference=...` et `--worker-quiescence-confirmed-at=...` au format strict `YYYY-MM-DDTHH:MM:SS+00:00` (ou `Z`), sans expression relative ni date future ; l’instant est normalisé dans `app.timezone`. En environnement non interactif autorisé, ajouter `--force` après validation de l’acteur et des preuves ; `--force` ne contourne ni le contrôle initial ni la revalidation de l’acteur. Exemple de planification système :
 
 ```cron
 * * * * * cd /chemin/application && php artisan schedule:run >> /dev/null 2>&1
@@ -680,6 +686,7 @@ Pour un non-envoi confirmé avec reprise, ajouter `--worker-quiescence-reference
 ### 25.7 Limites connues du sous-lot 4
 
 - Aucune purge, ré-encryption opérationnelle, interface Filament/Livewire ou tableau de bord graphique.
-- Le verrouillage distribué du scheduler dépend d’un store de cache partagé configuré et exploité ; il n’est pas prouvé par les tests SQLite.
+- Le verrouillage distribué du scheduler dépend d’un store de cache partagé configuré et exploité ; il n’est pas prouvé par les tests SQLite. Le mutex `withoutOverlapping()` expire sans renouvellement automatique et peut laisser chevaucher une maintenance anormalement longue ; les protections atomiques métier restent nécessaires.
+- La revalidation d’autorisation précède immédiatement l’appel au service mais n’est pas incluse dans la transaction de réconciliation ; une révocation dans cette fenêtre résiduelle très courte n’est pas interceptée sans modifier le contrat du sous-lot 3.
 - La réserve SMTP post-marqueur (`execution_started_at` puis suspension avant écriture réseau) reste une limite intrinsèque documentée au chapitre 22 ; elle n’est pas supprimée par les commandes d’exploitation.
 - Les tests SQLite valident les commandes, les transitions et les sorties en exécution séquentielle ; la concurrence multi-processus MySQL/MariaDB, les deadlocks InnoDB et les migrations MySQL/MariaDB restent à valider au sous-lot 5.

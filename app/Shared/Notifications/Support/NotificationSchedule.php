@@ -25,10 +25,7 @@ final class NotificationSchedule
             $schedule->useCache($lockStore);
         }
 
-        $expiresAt = max(
-            1,
-            (int) config('notifications.operations.schedule_overlap_expires_minutes', 10),
-        );
+        $expiresAt = self::overlapExpiresMinutes();
         $onOneServer = (bool) config('notifications.operations.schedule_on_one_server', false)
             && $lockStore !== null;
 
@@ -68,6 +65,27 @@ final class NotificationSchedule
         $value = config($key, $default);
 
         return is_string($value) && trim($value) !== '' ? trim($value) : $default;
+    }
+
+    private static function overlapExpiresMinutes(): int
+    {
+        $raw = config('notifications.operations.schedule_overlap_expires_minutes', 10);
+
+        if (is_int($raw)) {
+            return $raw > 0 ? $raw : 10;
+        }
+
+        if (! is_string($raw)) {
+            return 10;
+        }
+
+        $validated = filter_var(
+            trim($raw),
+            FILTER_VALIDATE_INT,
+            ['options' => ['min_range' => 1]],
+        );
+
+        return $validated === false ? 10 : (int) $validated;
     }
 
     private static function configuredSharedLockStore(): ?string

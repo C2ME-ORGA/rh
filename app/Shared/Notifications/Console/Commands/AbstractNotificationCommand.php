@@ -7,6 +7,8 @@ use JsonException;
 
 abstract class AbstractNotificationCommand extends Command
 {
+    private const int DEFAULT_MAX_BATCH_SIZE = 1000;
+
     protected function ensureCli(bool $json): ?int
     {
         if (PHP_SAPI === 'cli') {
@@ -40,11 +42,32 @@ abstract class AbstractNotificationCommand extends Command
             ['options' => ['min_range' => 1]],
         );
 
-        if ($value === false) {
+        if ($value === false || (int) $value > $this->maxBatchSize()) {
             return ['valid' => false, 'limit' => null];
         }
 
         return ['valid' => true, 'limit' => (int) $value];
+    }
+
+    private function maxBatchSize(): int
+    {
+        $raw = config('notifications.maintenance.max_batch_size', self::DEFAULT_MAX_BATCH_SIZE);
+
+        if (is_int($raw)) {
+            return $raw > 0 ? $raw : self::DEFAULT_MAX_BATCH_SIZE;
+        }
+
+        if (! is_string($raw)) {
+            return self::DEFAULT_MAX_BATCH_SIZE;
+        }
+
+        $validated = filter_var(
+            trim($raw),
+            FILTER_VALIDATE_INT,
+            ['options' => ['min_range' => 1]],
+        );
+
+        return $validated === false ? self::DEFAULT_MAX_BATCH_SIZE : (int) $validated;
     }
 
     protected function executionError(bool $json, string $message, int $exitCode = self::FAILURE): int

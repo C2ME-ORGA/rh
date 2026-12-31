@@ -10,6 +10,8 @@ use App\Shared\Notifications\Support\NotificationReconciliationDecision;
 use App\Shared\Notifications\Support\NotificationReconciliationException;
 use App\Shared\Notifications\Support\NotificationReconciliationResolution;
 use Carbon\CarbonImmutable;
+use DateTimeImmutable;
+use DateTimeZone;
 use Illuminate\Console\Command;
 use Illuminate\Support\Str;
 use JsonException;
@@ -92,9 +94,9 @@ final class ResolveNotificationUncertainCommand extends Command
                 );
             }
 
-            try {
-                $workerQuiescenceConfirmedAt = CarbonImmutable::parse($rawDate);
-            } catch (Throwable) {
+            $workerQuiescenceConfirmedAt = $this->parseQuiescenceDate($rawDate);
+
+            if (! $workerQuiescenceConfirmedAt instanceof CarbonImmutable) {
                 return $this->errorOutput(
                     $json,
                     'Option --worker-quiescence-confirmed-at invalide.',
@@ -104,19 +106,16 @@ final class ResolveNotificationUncertainCommand extends Command
         }
 
         try {
-            $actor = User::query()->where('email', $actorEmail)->first();
-
-            if (
-                ! $actor instanceof User
-                || ! $authorization->hasRole($actor, SystemRole::TechnicalAdmin->value)
-            ) {
-                return $this->errorOutput(
-                    $json,
-                    'Acteur non autorisé à effectuer une résolution de notification.',
-                );
-            }
+            $actor = $this->findAuthorizedActor($actorEmail, $authorization);
         } catch (Throwable) {
             return $this->errorOutput($json, 'La vérification de l’acteur a échoué.');
+        }
+
+        if (! $actor instanceof User) {
+            return $this->errorOutput(
+                $json,
+                'Acteur non autorisé à effectuer une résolution de notification.',
+            );
         }
 
         if (! (bool) $this->option('force')) {
@@ -143,6 +142,19 @@ final class ResolveNotificationUncertainCommand extends Command
 
                 return self::FAILURE;
             }
+        }
+
+        try {
+            $actor = $this->findAuthorizedActor($actorEmail, $authorization);
+        } catch (Throwable) {
+            return $this->errorOutput($json, 'La vérification de l’acteur a échoué.');
+        }
+
+        if (! $actor instanceof User) {
+            return $this->errorOutput(
+                $json,
+                'Acteur non autorisé à effectuer une résolution de notification.',
+            );
         }
 
         try {
@@ -192,6 +204,81 @@ final class ResolveNotificationUncertainCommand extends Command
         $trimmed = trim($value);
 
         return $trimmed === '' ? null : $trimmed;
+    }
+
+    private function findAuthorizedActor(string $actorEmail, AuthorizationService $authorization): ?User
+    {
+        $actor = User::query()->where('email', $actorEmail)->first();
+
+        if (! $actor instanceof User) {
+            return null;
+        }
+
+        return $authorization->hasRole($actor, SystemRole::TechnicalAdmin->value)
+            ? $actor
+            : null;
+    }
+
+    private function parseQuiescenceDate(string $rawDate): ?CarbonImmutable
+    {
+        $parsed = $this->parseStrictIsoDate($rawDate);
+
+        if (! $parsed instanceof DateTimeImmutable) {
+            return null;
+        }
+
+        if ($parsed->getTimestamp() > now()->getTimestamp()) {
+            return null;
+        }
+
+        try {
+            $timezone = new DateTimeZone((string) config('app.timezone', 'Europe/Paris'));
+        } catch (Throwable) {
+            return null;
+        }
+
+        return CarbonImmutable::instance($parsed)->setTimezone($timezone);
+    }
+
+    private function parseStrictIsoDate(string $value): ?DateTimeImmutable
+    {
+        $parsed = $this->parseStrictDate($value, DATE_ATOM);
+
+        if ($parsed instanceof DateTimeImmutable) {
+            return $parsed;
+        }
+
+        $parsedUtc = $this->parseStrictDate($value, 'Y-m-d\TH:i:s\Z');
+
+        if (! $parsedUtc instanceof DateTimeImmutable) {
+            return null;
+        }
+
+        try {
+            return $parsedUtc->setTimezone(new DateTimeZone('UTC'));
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    private function parseStrictDate(string $value, string $format): ?DateTimeImmutable
+    {
+        $parsed = DateTimeImmutable::createFromFormat($format, $value);
+
+        if (! $parsed instanceof DateTimeImmutable) {
+            return null;
+        }
+
+        $errors = DateTimeImmutable::getLastErrors();
+
+        if (
+            is_array($errors)
+            && ($errors['warning_count'] > 0 || $errors['error_count'] > 0)
+        ) {
+            return null;
+        }
+
+        return $parsed->format($format) === $value ? $parsed : null;
     }
 
     private function errorOutput(bool $json, string $message, int $exitCode = self::FAILURE): int

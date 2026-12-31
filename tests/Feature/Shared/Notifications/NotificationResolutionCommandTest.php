@@ -3,6 +3,7 @@
 namespace Tests\Feature\Shared\Notifications;
 
 use App\Models\User;
+use App\Shared\Authorization\Contracts\AuthorizationService;
 use App\Shared\Authorization\Enums\SystemRole;
 use App\Shared\Authorization\Models\Role;
 use App\Shared\Notifications\Enums\NotificationChannel;
@@ -201,6 +202,136 @@ class NotificationResolutionCommandTest extends NotificationDeliveryTestCase
         Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
     }
 
+    public function test_role_revoked_after_confirmation_prevents_execution(): void
+    {
+        $state = $this->uncertainEmailDistribution();
+        $admin = $this->technicalAdmin();
+        $this->bindAuthorizationThatChangesActorAfterFirstCheck(
+            $admin,
+            static function (User $actor): void {
+                User::query()->whereKey($actor->getKey())->update(['role_id' => null]);
+            },
+        );
+
+        $this->artisan('notifications:resolve-uncertain', [
+            'distribution' => $state['distributionId'],
+            '--actor' => $admin->email,
+            '--decision' => 'keep_uncertain',
+            '--justification' => 'Aucune preuve disponible.',
+        ])
+            ->expectsConfirmation(
+                sprintf(
+                    'Confirmer la résolution keep_uncertain pour la distribution %s ?',
+                    $state['distributionId'],
+                ),
+                'yes',
+            )
+            ->expectsOutputToContain('Acteur non autorisé')
+            ->assertFailed();
+
+        $this->assertDatabaseCount('notification_reconciliations', 0);
+        $this->assertSame(
+            NotificationDistributionStatus::Uncertain,
+            $this->distributionStatus($state['distributionId']),
+        );
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
+    }
+
+    public function test_actor_deleted_before_execution_is_rejected_even_with_force(): void
+    {
+        $state = $this->uncertainEmailDistribution();
+        $admin = $this->technicalAdmin();
+        $adminId = $admin->getKey();
+        $this->bindAuthorizationThatChangesActorAfterFirstCheck(
+            $admin,
+            static function (User $actor): void {
+                User::query()->whereKey($actor->getKey())->delete();
+            },
+        );
+
+        $exit = Artisan::call('notifications:resolve-uncertain', [
+            'distribution' => $state['distributionId'],
+            '--actor' => $admin->email,
+            '--decision' => 'keep_uncertain',
+            '--justification' => 'Aucune preuve disponible.',
+            '--force' => true,
+            '--json' => true,
+        ]);
+        $output = trim(Artisan::output());
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('Acteur non autorisé', $output);
+        $this->assertDatabaseMissing('users', ['id' => $adminId]);
+        $this->assertDatabaseCount('notification_reconciliations', 0);
+        $this->assertSame(
+            NotificationDistributionStatus::Uncertain,
+            $this->distributionStatus($state['distributionId']),
+        );
+        Queue::assertPushedTimes(SendNotificationDistribution::class, 1);
+    }
+
+    public function test_quiescence_date_requires_strict_past_iso_8601_and_normalizes_timezone(): void
+    {
+        $state = $this->uncertainEmailDistribution();
+        $admin = $this->technicalAdmin();
+        $base = [
+            'distribution' => $state['distributionId'],
+            '--actor' => $admin->email,
+            '--decision' => 'confirmed_not_sent_retry',
+            '--justification' => 'Non-envoi confirmé.',
+            '--evidence-reference' => 'provider:ticket-date',
+            '--worker-quiescence-reference' => 'supervisor:stop:123',
+            '--force' => true,
+            '--json' => true,
+        ];
+
+        foreach ([
+            'tomorrow',
+            'now',
+            'now + 1 year',
+            '2026/04/01 12:30:00',
+            '2026-04-01 12:30:00',
+            '2026-04-01T12:30:00',
+            '2026-04-01T12:30:00+00:00extra',
+            '2026-02-30T12:30:00+00:00',
+            now()->addDay()->format(DATE_ATOM),
+            now()->addYear()->format(DATE_ATOM),
+        ] as $invalidDate) {
+            $exit = Artisan::call('notifications:resolve-uncertain', [
+                ...$base,
+                '--worker-quiescence-confirmed-at' => $invalidDate,
+            ]);
+            $this->assertSame(2, $exit, $invalidDate);
+            $this->assertStringContainsString(
+                'Option --worker-quiescence-confirmed-at invalide.',
+                Artisan::output(),
+                $invalidDate,
+            );
+            $this->assertSame(
+                NotificationDistributionStatus::Uncertain,
+                $this->distributionStatus($state['distributionId']),
+                $invalidDate,
+            );
+            $this->assertDatabaseCount('notification_reconciliations', 0);
+        }
+
+        $valid = Artisan::call('notifications:resolve-uncertain', [
+            ...$base,
+            '--worker-quiescence-confirmed-at' => '2026-04-01T10:30:00+00:00',
+        ]);
+        $this->assertSame(0, $valid);
+
+        $reconciliation = NotificationReconciliation::query()->firstOrFail();
+        $this->assertSame(
+            '2026-04-01 12:30:00',
+            $reconciliation->worker_quiescence_confirmed_at?->format('Y-m-d H:i:s'),
+        );
+        $this->assertSame(
+            (string) config('app.timezone'),
+            $reconciliation->worker_quiescence_confirmed_at?->timezoneName,
+        );
+    }
+
     public function test_confirmed_success_records_actor_and_proof_without_requeue_or_leaking_sensitive_data(): void
     {
         $state = $this->uncertainEmailDistribution();
@@ -346,6 +477,48 @@ class NotificationResolutionCommandTest extends NotificationDeliveryTestCase
         $this->assertSame(
             NotificationDistributionStatus::Uncertain,
             $this->distributionStatus($state['distributionId']),
+        );
+    }
+
+    private function bindAuthorizationThatChangesActorAfterFirstCheck(User $actor, callable $mutation): void
+    {
+        $inner = $this->app->make(AuthorizationService::class);
+        $closure = \Closure::fromCallable($mutation);
+
+        $this->app->instance(
+            AuthorizationService::class,
+            new class($inner, $actor, $closure) implements AuthorizationService
+            {
+                private int $roleChecks = 0;
+
+                public function __construct(
+                    private readonly AuthorizationService $inner,
+                    private readonly User $actor,
+                    private readonly \Closure $mutation,
+                ) {}
+
+                public function hasPermission(User $user, string $permission): bool
+                {
+                    return $this->inner->hasPermission($user, $permission);
+                }
+
+                public function authorize(User $user, string $permission): void
+                {
+                    $this->inner->authorize($user, $permission);
+                }
+
+                public function hasRole(User $user, string $roleCode): bool
+                {
+                    $allowed = $this->inner->hasRole($user, $roleCode);
+                    $this->roleChecks++;
+
+                    if ($this->roleChecks === 1 && $allowed) {
+                        ($this->mutation)($this->actor);
+                    }
+
+                    return $allowed;
+                }
+            },
         );
     }
 
