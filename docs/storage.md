@@ -115,7 +115,7 @@ La suppression physique des lignes n'est pas exposée par le service ni par les 
 ],
 ```
 
-- Valeur par défaut : **10 Mio**. Elle peut être surchargée par la variable d'environnement `STORAGE_DOCUMENT_MAX_FILE_SIZE_BYTES` (non ajoutée à `.env.example` dans ce lot).
+- Valeur par défaut : **10 Mio**. Elle peut être surchargée par la variable d'environnement `STORAGE_DOCUMENT_MAX_FILE_SIZE_BYTES`, présente dans `.env.example` avec la valeur `10485760`.
 - Un dépassement de limite lève `InvalidStorageRequestException` avant toute écriture physique ou insertion SQL.
 - Une limite configurée invalide (non entière ou inférieure à 1) lève `StorageUnavailableException`.
 - Le contenu reste transporté en chaîne binaire PHP : ce lot n'introduit pas de streaming.

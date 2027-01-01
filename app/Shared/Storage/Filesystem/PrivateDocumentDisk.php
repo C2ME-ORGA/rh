@@ -204,13 +204,19 @@ final class PrivateDocumentDisk
             || ($configuration['driver'] ?? null) !== 'local'
             || ($configuration['visibility'] ?? null) === 'public'
             || ($configuration['directory_visibility'] ?? null) === 'public'
+            || ($configuration['links'] ?? null) === 'skip'
         ) {
             throw new StorageUnavailableException;
         }
 
         $root = $configuration['root'] ?? null;
 
-        if (! is_string($root) || trim($root) === '' || str_contains($root, "\0")) {
+        if (
+            ! is_string($root)
+            || trim($root) === ''
+            || str_contains($root, "\0")
+            || $this->hasAmbiguousPathSegments($root)
+        ) {
             throw new StorageUnavailableException;
         }
 
@@ -256,6 +262,17 @@ final class PrivateDocumentDisk
                 if ($this->isSameOrInside($candidate, $publicPath)) {
                     return true;
                 }
+            }
+        }
+
+        return false;
+    }
+
+    private function hasAmbiguousPathSegments(string $path): bool
+    {
+        foreach (explode('/', str_replace('\\', '/', $path)) as $segment) {
+            if ($segment === '.' || $segment === '..') {
+                return true;
             }
         }
 

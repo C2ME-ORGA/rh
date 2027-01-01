@@ -347,6 +347,10 @@ class PrivateDocumentStorageServiceTest extends StorageServiceTestCase
             'visibilite publique' => ['filesystems.disks.local.visibility' => 'public'],
             'repertoire public' => ['filesystems.disks.local.directory_visibility' => 'public'],
             'racine vide' => ['filesystems.disks.local.root' => ''],
+            'racine avec traversee' => [
+                'filesystems.disks.local.root' => $this->storageRoot.DIRECTORY_SEPARATOR.'..'.DIRECTORY_SEPARATOR.'public',
+            ],
+            'liens symboliques autorises' => ['filesystems.disks.local.links' => 'skip'],
         ];
 
         foreach ($configurations as $label => $override) {
@@ -355,6 +359,7 @@ class PrivateDocumentStorageServiceTest extends StorageServiceTestCase
                 'filesystems.disks.local.root' => $this->storageRoot,
                 'filesystems.disks.local.visibility' => null,
                 'filesystems.disks.local.directory_visibility' => null,
+                'filesystems.disks.local.links' => null,
                 ...$override,
             ]);
             $this->app->make('filesystem')->forgetDisk('local');
@@ -372,6 +377,7 @@ class PrivateDocumentStorageServiceTest extends StorageServiceTestCase
 
         config()->set('filesystems.disks.local.driver', 'local');
         config()->set('filesystems.disks.local.root', $this->storageRoot);
+        config()->set('filesystems.disks.local.links', null);
         config()->set('storage.documents.max_file_size_bytes', 0);
 
         try {
