@@ -1,269 +1,248 @@
-# Stockage documentaire — audit et contrat public (RC-247 LOT 1)
+# Stockage documentaire privé — RC-247 LOT 2
 
-> **Périmètre RC-247 — LOT 1** : audit technique approfondi, choix d'architecture et fondation du contrat public du service transverse `App\Shared\Storage`. Le moteur de stockage, la persistance SQL, les migrations, les autorisations métier, les contrôles de sécurité effectifs, l'antivirus, les écrans, la suppression physique et la purge ne sont pas implémentés dans ce lot. L'unique implémentation enregistrée est fail-closed (`UnavailableStorageService`) : le contrat est injectable, mais aucune opération réelle n'est exécutée.
+> **Périmètre RC-247 — LOT 2** : implémentation réelle du contrat public `App\Shared\Storage\Contracts\StorageService` avec stockage physique sur le disque privé local, persistance SQL des documents et versions, versionnement, suppression logique, intégrité réelle et stratégie de compensation SQL/filesystem. Les autorisations métier, l'intégration Audit, les écrans Filament/Livewire, les API HTTP, les URLs temporaires, l'antivirus réel, la quarantaine, le backend S3, la purge physique, la restauration et le streaming restent hors périmètre.
 
-## 1. Objet et résultat du lot
+## 1. Architecture implémentée
 
-Le LOT 1 met à disposition un contrat public unique, injectable et indépendant des détails Laravel/Filesystem : `App\Shared\Storage\Contracts\StorageService`.
+Le contrat public, les DTO, enums et exceptions du LOT 1 sont conservés sans rupture dans :
 
-Il expose les besoins fonctionnels validés sans imposer prématurément une implémentation :
+- `App\Shared\Storage\Contracts\StorageService`
+- `App\Shared\Storage\Data\*Data`
+- `App\Shared\Storage\Enums\*`
+- `App\Shared\Storage\Exceptions\*`
 
-- déposer un fichier (`store`) ;
-- consulter les métadonnées d'un document (`metadata`) ;
-- lire ou télécharger une version documentaire (`read`) ;
-- effectuer une suppression logique de document (`delete`) ;
-- remplacer un document actif en conservant les versions précédentes (`replace`) ;
-- consulter les versions d'un document (`versions`) ;
-- contrôler l'intégrité d'un fichier (`verifyIntegrity`) ;
-- connaître l'état du contrôle de sécurité d'une version (`securityStatus`).
+Le binding fail-closed `UnavailableStorageService` a été remplacé par l'implémentation réelle `PrivateDocumentStorageService`, enregistrée en singleton par `StorageServiceProvider`.
 
-Le versionnement est représenté dès maintenant dans les DTO (`DocumentVersionData`, `DocumentVersionsData`, `DocumentMetadataData`, `ReplaceDocumentData`) et dans la sémantique des opérations `replace()` et `versions()`. La suppression logique est représentée par `DocumentStatus` et `DocumentMetadataData::$deletedAt`. Aucun modèle Eloquent, aucune migration et aucune table ne sont créés dans ce lot.
-
-Le contrat public et ses DTO, enums et exceptions ne dépendent ni d'Eloquent, ni des objets de driver Laravel/Flysystem, ni du domaine `Documents`, ni d'un autre service partagé.
-
-## 2. Audit technique approfondi de l'existant
-
-### 2.1 Disques et configuration Laravel
-
-`config/filesystems.php` définit trois disques et aucun autre disque dédié aux documents :
-
-| Disque | Driver / racine | Options observées | Usage et contrainte |
-|---|---|---|---|
-| `local` (défaut) | `local` — `storage/app/private` | `serve=true`, `throw=false`, `report=false` | Stockage privé par défaut, prévu pour les futurs documents RH confidentiels |
-| `public` | `local` — `storage/app/public` | `url=APP_URL/storage`, `visibility=public`, `throw=false`, `report=false` | Exposé via `/storage` ; interdit pour les documents privés |
-| `s3` | `s3` — variables `AWS_*` | `throw=false`, `report=false` | Disponible techniquement, non retenu pour RC-247 LOT 1 |
-
-Constats complémentaires :
-
-- `FILESYSTEM_DISK` vaut `local` par défaut ; le disque `local` pointe vers `storage/app/private`.
-- Le lien symbolique `public/storage` vers `storage/app/public` est déclaré dans `links`.
-- Les trois disques utilisent `throw=false` et `report=false` : une opération filesystem peut retourner `false` ou `null` sans lever d'exception ni déclencher de reporting automatique. Toute implémentation future devra contrôler systématiquement les retours et lever une exception contractuelle.
-- `local` est configuré avec `serve=true` : Laravel peut servir des URLs temporaires signées pour ce disque. Le contrat public n'expose aucune URL ni aucun chemin ; toute décision future d'utiliser ce mécanisme devra être encadrée par un ticket dédié et par les autorisations métier.
-- La dépendance Composer `league/flysystem-aws-s3-v3` est présente pour la sauvegarde Audit. Le contrat Storage ne s'appuie pas dessus et n'utilise pas `BackupStorage`.
-
-### 2.2 Domaine `Documents`
-
-- Le domaine existe dans `app/Domains/Documents` avec les répertoires conventionnels `Actions/`, `Models/`, `Policies/`, `Services/` (marqueurs `.gitkeep` uniquement) et `Providers/DocumentsServiceProvider.php`.
-- `DocumentsServiceProvider` est vide (`register()` et `boot()` sans contenu) et est découvert automatiquement par `AppServiceProvider`.
-- Aucun contrat, DTO, enum, exception, modèle, migration, politique, événement, listener ou composant Filament n'existe dans ce domaine.
-- La carte des dépendances inter-domaines autorise `Documents -> Employees` ; les échanges avec les services partagés se font par les namespaces publics `Contracts`, `Data`, `Enums` et `Exceptions` du service concerné.
-- Le placeholder Filament `EmployeeDocumentsPlaceholder` affiche uniquement « Fonctionnalité non disponible » ; il ne constitue pas un service documentaire.
-- Conclusion : le domaine `Documents` pourra consommer le contrat public `StorageService` sans que `Storage` ne référence jamais `Documents`.
-
-### 2.3 Services transverses et conventions
-
-- **Providers** : les providers des domaines sont découverts par `AppServiceProvider` ; les providers des services partagés sont déclarés explicitement dans `bootstrap/providers.php`.
-- **Authorization** : contrat public `AuthorizationService` (`hasPermission`, `authorize`, `hasRole`) et `PermissionRegistrar` (`PermissionDefinition`, `SystemRole`), avec refus par défaut et policies par domaine. Le service ne connaît pas les fichiers : il ne doit pas être modifié ni appelé par `Storage`.
-- **Audit** : contrat public `AuditLogger::record(AuditEventData)` et `AuditTransactionManager`, journal `activity_log` immuable. La documentation Audit prévoit que le futur producteur de `sensitive_data.downloaded` n'émette qu'après autorisation et téléchargement effectif. `BackupStorage` et `S3BackupStorage` appartiennent exclusivement au périmètre des sauvegardes Audit et ne sont pas réutilisés.
-- **Notifications** : le service partagé le plus récent applique déjà les conventions de fondation : contrat public unique, DTO `final readonly` validés, enums neutres, exceptions finales, provider avec implémentation fail-closed et test d'isolation de l'architecture.
-- **DTO** : classes `Data/*Data`, `final readonly`, validation dans le constructeur, sans dépendance Eloquent ni modèle métier ; les erreurs de validation dérivent d'`InvalidArgumentException`.
-- **Enums** : enums string backés en minuscules, indépendants des noms techniques Laravel.
-- **Exceptions** : classes `final` dérivant d'`InvalidArgumentException` pour les requêtes invalides ou de `RuntimeException` pour les erreurs d'exécution.
-- **Tests** : tests unitaires sous `tests/Unit/Shared/<Service>`, tests fonctionnels sous `tests/Feature/Shared/<Service>`, tests d'isolation sous `tests/Feature/Architecture`.
-
-### 2.4 Filesystem et état documentaire existant
-
-- Aucun service `app/Shared/Storage`, aucun modèle documentaire, aucune migration documentaire et aucune API de téléchargement n'existait avant ce lot.
-- Les seules manipulations filesystem existantes concernent :
-  - la découverte technique (`File::isDirectory`, `File::directories`, `File::files`) ;
-  - le backup Audit (`BackupFilesystem`, `S3BackupStorage`) avec des règles privées (`0700`, refus des liens symboliques, nettoyage contrôlé) qui ne constituent pas un contrat documentaire métier.
-- `Storage::disk()` n'était pas utilisé pour des documents métier.
-
-### 2.5 Risques et contraintes à prendre en compte
-
-1. **Échecs silencieux `throw=false`** : `put`, `get`, `exists`, `delete`, `filesize`, etc. peuvent retourner `false`/`null`. Toute implémentation devra vérifier les retours, distinguer absence et erreur, et lever `StorageOperationException` sans exposer de chemin physique.
-2. **Absence de transaction fichier + SQL** : les opérations filesystem et SQL ne sont pas transactionnelles ensemble. Un remplacement devra écrire le nouveau blob avant de basculer les métadonnées, préserver l'ancienne version et compenser/nettoyer les écritures orphelines en cas d'échec.
-3. **Sécurité des chemins** : le nom fourni par l'appelant ne doit jamais devenir un chemin de stockage. Les futures implémentations généreront des clés internes opaques et ne les exposeront jamais dans les DTO, exceptions, logs ou URLs.
-4. **Disque public interdit** : aucun document privé ne doit être écrit sur `public` ni servir via `/storage`. Le disque `local` privé est la seule cible de la première version.
-5. **`serve=true` sur `local`** : ce réglage autorise des URLs temporaires Laravel ; il constitue un point d'attention à encadrer si une future fonctionnalité de téléchargement l'envisage.
-6. **Antivirus non disponible** : aucun scanner n'est installé, exécuté ou simulé. Un statut `clean`, `rejected` ou `error` ne pourra être produit que par un contrôle réel ; par défaut une version est `not_scanned`.
-7. **Métadonnées déclaratives** : le nom de fichier et le type MIME sont fournis par l'appelant et ne prouvent pas le contenu réel ; une validation du contenu ou une détection ultérieure relèvera d'un lot dédié.
-8. **Taille et mémoire** : le contrat LOT 1 transporte le contenu sous forme de `string` PHP binaire, entièrement chargée en mémoire. Aucune limite de taille n'est fixée dans les DTO, et aucune normalisation textuelle n'est appliquée. Les fichiers volumineux devront faire l'objet d'une évolution ultérieure vers des flux (stream) sans imposer prématurément cette architecture dans le LOT 1.
-9. **Concurrence** : le contrat n'impose ni verrou SQL ni contrôle de version attendu ; ces décisions relèveront du moteur de stockage à venir.
-10. **Traçabilité** : `Storage` ne décide pas des autorisations et n'écrit pas dans Audit ; le domaine `Documents` orchestrera `Authorization`, `Storage` et `Audit` sans couplage inverse.
-11. **Suppression logique et purge** : la suppression normale est logique et conserve fichiers et historique ; une suppression physique distincte, contrôlée et soumise aux règles de conservation métier n'est ni définie ni implémentée dans le LOT 1.
-
-## 3. Architecture retenue et justification
-
-Le service transverse est placé dans `app/Shared/Storage` et organisé ainsi :
+Organisation interne ajoutée sous `app/Shared/Storage` :
 
 ```text
 app/Shared/Storage/
 ├── Contracts/
-│   └── StorageService.php              # unique point d'entrée public inter-domaines
-├── Data/                               # 11 DTO publics final readonly
-├── Enums/                              # 4 enums publics
-├── Exceptions/                         # 6 exceptions contractuelles finales
+│   └── StorageService.php
+├── Data/                              # DTO publics inchangés
+├── Enums/                             # enums publics inchangés
+├── Exceptions/                        # exceptions contractuelles inchangées
+├── Filesystem/
+│   └── PrivateDocumentDisk.php        # accès vérifié au disque privé local
+├── Models/
+│   ├── StorageDocument.php            # modèle interne, non exposé
+│   └── StorageDocumentVersion.php     # modèle interne, non exposé
 ├── Providers/
-│   └── StorageServiceProvider.php      # enregistre le binding fail-closed
+│   └── StorageServiceProvider.php     # binding de l'implémentation réelle
 ├── Security/
-│   └── FileSecurityScanner.php         # port interne futur antivirus, non lié
+│   └── FileSecurityScanner.php        # port interne non lié (LOT 4)
 ├── Services/
-│   └── UnavailableStorageService.php   # implémentation LOT 1 qui refuse toute opération
+│   ├── PrivateDocumentStorageService.php
+│   └── StorageDocumentStore.php       # persistance et mapping interne
 └── Support/
-    └── ChecksumComparator.php          # comparaison interne en temps constant
+    ├── ChecksumComparator.php
+    ├── DocumentIdentifierGenerator.php
+    ├── DocumentStorageKey.php
+    ├── StorageConfiguration.php
+    └── UuidDocumentIdentifierGenerator.php
 ```
 
-Justifications :
+`Storage` reste un service transverse : il ne dépend d'aucun domaine métier, ni de `Authorization`, `Authentication`, `Notifications`, `Audit` ou `BackupStorage`. Le domaine `Documents` reste hors périmètre du LOT 2.
 
-- **Un seul contrat public** `StorageService` : les domaines ne dépendent ni des implémentations, ni des DTO internes de persistance, ni de Laravel Filesystem. Le port `FileSecurityScanner` est interne (`Security/`) pour ne pas exposer prématurément un second contrat aux domaines.
-- **Fail-closed** : `StorageServiceProvider` lie `StorageService` à `UnavailableStorageService`, injectable en singleton, qui lève toujours `StorageUnavailableException`. Le contrat est donc résolvable dès le LOT 1 sans simuler de stockage, d'écriture ou de suppression.
-- **Neutralité technologique** : le contrat manipule des UUID opaques, des chaînes, des entiers, des `DateTimeImmutable` et des DTO publics. Il ne retourne ni objet Flysystem/Laravel, ni chemin physique, ni clé interne, ni URL.
-- **Versionnement natif modélisé** : un document possède un identifiant stable, des versions numérotées séquentiellement à partir de 1 sans trou, une version courante qui est toujours la dernière version créée et un historique intégralement conservé ; `replace()` crée une nouvelle version sans supprimer les précédentes.
-- **Suppression logique** : `delete()` ne fait que basculer l'état technique du document de `active` à `logically_deleted` et enregistrer `deletedAt`. Toutes les versions, métadonnées, empreintes et dates de création sont conservées ; aucun fichier physique n'est supprimé. Aucune opération de purge physique ni de restauration n'est ajoutée dans ce lot.
-- **Antivirus abstrait** : `Security\FileSecurityScanner` définit le port `scan(DocumentUploadData): FileSecurityStatusData` sans implémentation ni binding. Le statut par défaut conceptuel est `not_scanned` ; aucun mécanisme ne fabrique de résultat `clean`.
-- **Séparation des responsabilités** :
-  - `Storage` : état technique du document (actif ou supprimé logiquement), persistance binaire privée à venir, génération d'identifiants opaques, métadonnées techniques, versions, empreintes d'intégrité, état de sécurité ; aucune décision de conservation métier, aucune autorisation, aucune décision de purge et aucune écriture Audit.
-  - `Documents` : cycle de vie métier, décision de suppression logique et de demande de purge future, rattachement aux collaborateurs et types documentaires, politiques et permissions via `AuthorizationService`, orchestration de `StorageService`, émission des événements Audit via `AuditLogger`/`AuditTransactionManager`.
-  - `Authorization` : décision d'accès par rôles/permissions et policies ; ne connaît pas le stockage.
-  - `Audit` : journalisation immuable des opérations métier autorisées et effectives ; ne reçoit ni contenu ni chemin physique.
-- **Isolation** : `Storage` ne référence aucun domaine (`App\Domains\*`), aucun autre service partagé, ni `BackupStorage` ; aucun autre service partagé ne référence `Storage`.
+## 2. Tables et migrations
 
-## 4. Contrat public `StorageService`
+Les migrations du service partagé sont centrales, comme celles des autres services partagés, et découvertes par Laravel sans modifier `DomainMigrationServiceProvider` :
+
+- `database/migrations/2026_12_19_000008_create_storage_documents_table.php`
+- `database/migrations/2026_12_19_000009_create_storage_document_versions_table.php`
+
+### 2.1 Table `storage_documents`
+
+| Colonne | Type / contrainte |
+|---|---|
+| `id` | UUID, clé primaire |
+| `status` | `string(32)`, `active` par défaut ; valeurs applicatives `active`, `logically_deleted` |
+| `current_version_id` | UUID nullable au niveau SQL pendant l'insertion transactionnelle ; toujours renseigné par le service après création |
+| `version_count` | entier non signé, nombre de versions |
+| `created_at`, `updated_at` | timestamps |
+| `deleted_at` | timestamp nullable, date de suppression logique |
+
+Index : `storage_documents_status_index`, `storage_documents_deleted_at_index`, `storage_documents_current_version_id_index`.
+
+### 2.2 Table `storage_document_versions`
+
+| Colonne | Type / contrainte |
+|---|---|
+| `id` | UUID, clé primaire |
+| `document_id` | UUID, clé étrangère vers `storage_documents.id` en `restrictOnDelete` |
+| `version_number` | entier non signé, numéro de version |
+| `file_name` | `string(255)`, nom original fourni par l'appelant |
+| `mime_type` | `string(127)`, type MIME déclaratif fourni par l'appelant |
+| `size_bytes` | entier non signé, taille réelle en octets |
+| `storage_key` | `string(255)`, référence logique interne unique, jamais exposée |
+| `checksum` | `char(64)`, empreinte SHA-256 hexadécimale minuscule |
+| `security_status` | `string(32)`, `not_scanned` par défaut |
+| `security_checked_at` | timestamp nullable, date de contrôle effectif éventuelle |
+| `created_at` | timestamp de création de la version |
+
+Contraintes et index :
+
+- clé étrangère `document_id` vers `storage_documents.id` en `restrictOnDelete` ;
+- clé étrangère composite `(id, current_version_id)` de `storage_documents` vers `(document_id, id)` de `storage_document_versions` en `restrictOnDelete`, qui garantit que la version courante appartient au document ;
+- contrainte unique `storage_key` ;
+- contrainte unique `(document_id, version_number)` garantissant l'unicité de la numérotation par document ;
+- contrainte unique `(document_id, id)` nécessaire à la clé étrangère composite ;
+- index `storage_document_versions_created_at_index` et index sur `storage_documents.current_version_id`.
+
+La suppression physique des lignes n'est pas exposée par le service ni par les modèles (`delete()` interdit). Aucune cascade de suppression n'est définie.
+
+## 3. Stockage physique privé
+
+- Disque utilisé : uniquement `filesystems.disks.local` (`storage/app/private` par défaut).
+- Aucun document n'est écrit sur le disque `public` (`storage/app/public`) ni exposé par un lien symbolique. Le service refuse toute configuration dont le driver n'est pas `local`, dont la racine est publique (`storage/app/public` ou `public/`) ou dont la visibilité est publique.
+- Les clés internes sont opaques et déterministes : `documents/{documentUuid}/{versionUuid}.blob`.
+- Les clés sont composées uniquement d'UUID générés et d'une extension fixe `.blob`. Le nom original, le type MIME et le contenu fournis par l'appelant n'entrent jamais dans le chemin physique.
+- Le nom original du fichier reste uniquement dans les métadonnées de version.
+- `PrivateDocumentDisk` vérifie explicitement chaque retour Laravel/Flysystem (`put`, `exists`, `size`, `get`, `delete`), car la configuration utilise `throw=false`.
+- Après écriture, le fichier est relu pour vérifier son existence, sa taille et son empreinte avant de considérer l'écriture réussie.
+- La présence préalable d'un fichier à la clé cible est refusée pour ne jamais écraser un fichier existant.
+- Aucun chemin physique, disque, clé interne, URL ou objet Flysystem n'est retourné dans les DTO ou les exceptions publiques.
+
+## 4. Configuration et limite de taille
+
+- La configuration du disque reste dans `config/filesystems.php` ; le service n'utilise que le disque `local` et vérifie sa configuration avant chaque opération.
+- Une configuration absente, non locale, publique ou invalide lève `StorageUnavailableException` avec le message générique contractuel.
+- La limite de taille est définie dans `config/storage.php` :
 
 ```php
-interface StorageService
-{
-    public function store(DocumentUploadData $document): DocumentMetadataData;
-    public function metadata(DocumentIdentifierData $document): DocumentMetadataData;
-    public function read(DocumentReferenceData $reference): DocumentContentData;
-    public function delete(DocumentIdentifierData $document): void;
-    public function replace(ReplaceDocumentData $request): DocumentMetadataData;
-    public function versions(DocumentIdentifierData $document): DocumentVersionsData;
-    public function verifyIntegrity(DocumentReferenceData $reference): IntegrityCheckData;
-    public function securityStatus(DocumentReferenceData $reference): FileSecurityStatusData;
-}
+'documents' => [
+    'max_file_size_bytes' => (int) env('STORAGE_DOCUMENT_MAX_FILE_SIZE_BYTES', 10 * 1024 * 1024),
+],
 ```
 
-### 4.1 Sémantique des opérations
+- Valeur par défaut : **10 Mio**. Elle peut être surchargée par la variable d'environnement `STORAGE_DOCUMENT_MAX_FILE_SIZE_BYTES` (non ajoutée à `.env.example` dans ce lot).
+- Un dépassement de limite lève `InvalidStorageRequestException` avant toute écriture physique ou insertion SQL.
+- Une limite configurée invalide (non entière ou inférieure à 1) lève `StorageUnavailableException`.
+- Le contenu reste transporté en chaîne binaire PHP : ce lot n'introduit pas de streaming.
 
-| Méthode | Comportement attendu | Version ciblée |
-|---|---|---|
-| `store` | Crée un document actif et sa version 1 dans le stockage privé | Version 1 |
-| `metadata` | Retourne les métadonnées techniques du document, y compris son état et sa date de suppression logique éventuelle | Courante |
-| `read` | Retourne la version demandée et son contenu binaire ; refuse un document supprimé logiquement | `versionNumber` si fourni, sinon courante |
-| `delete` | Effectue une **suppression logique** : passe le document à `logically_deleted`, enregistre `deletedAt`, conserve toutes les versions, métadonnées, empreintes et dates de création, ne supprime aucun fichier physique | Toutes (conservées) |
-| `replace` | Ajoute une nouvelle version à un document actif et met à jour la version courante sans supprimer l'historique ; refuse un document supprimé logiquement | Nouvelle version |
-| `versions` | Retourne les versions conservées, ordonnées par numéro croissant et consécutif à partir de 1, y compris pour un document supprimé logiquement (consultation technique d'historique sans contenu) | Toutes |
-| `verifyIntegrity` | Compare le contenu stocké à l'empreinte de référence et retourne le résultat ; consultation technique sans exposition de contenu | `versionNumber` si fourni, sinon courante |
-| `securityStatus` | Retourne l'état du contrôle de sécurité de la version ; consultation technique sans exposition de contenu | `versionNumber` si fourni, sinon courante |
+## 5. Opérations du contrat
 
-Aucune méthode ne prend ni ne retourne de chemin physique, de nom de disque, de clé de stockage interne, d'URL ou d'objet Laravel/Flysystem. Les identifiants `documentId` et `versionId` sont des UUID opaques ; le numéro de version est un entier positif.
+| Opération | Comportement implémenté |
+|---|---|
+| `store` | Valide la taille, calcule taille et SHA-256 réels, génère les UUID, vérifie l'absence de fichier, écrit et vérifie le fichier privé, puis crée en transaction le document et sa version 1. En cas d'échec SQL après écriture, rollback et suppression compensatoire du fichier. |
+| `metadata` | Charge le document et sa version courante ; retourne les métadonnées y compris pour un document `logically_deleted` avec `status` et `deletedAt`. |
+| `read` | Refuse un document supprimé (`DocumentDeletedException`), résout la version demandée ou courante, lit les octets réels et vérifie taille et SHA-256 avant de retourner `DocumentContentData`. |
+| `delete` | Suppression logique uniquement : passe `status` à `logically_deleted`, renseigne `deleted_at` et `updated_at`. Idempotente : un document déjà supprimé reste inchangé. Aucune suppression de fichier ni de version. |
+| `replace` | Refuse un document supprimé, verrouille la ligne document, crée une nouvelle version numérotée `version_count + 1`, écrit un nouveau fichier distinct, met à jour la version courante et conserve toutes les versions et fichiers précédents. |
+| `versions` | Retourne toutes les versions triées par `version_number` croissant, y compris pour un document supprimé ; les invariants de `DocumentVersionsData` sont vérifiés. |
+| `verifyIntegrity` | Lit réellement le fichier privé, calcule SHA-256 et retourne `IntegrityCheckData` (`valid` ou `mismatch`) sans modifier le document ni exposer le contenu ; fonctionne aussi pour un document supprimé. |
+| `securityStatus` | Retourne le statut de sécurité persisté de la version cible ; par défaut `not_scanned`, sans date de contrôle. Aucun scanner n'est lié et aucun statut `clean` n'est inventé. |
 
-### 4.2 Suppression logique et consultation d'un document supprimé
+Les identifiants UUID fournis en majuscules sont normalisés en minuscules pour la recherche.
 
-La suppression normale est une suppression logique (`DocumentStatus::LogicallyDeleted`). `delete(DocumentIdentifierData $document): void` conserve son identité et sa signature ; sa sémantique est explicitement logique :
+## 6. Transactions, concurrence et cohérence SQL/filesystem
 
-- le document passe de `active` à `logically_deleted` avec `deletedAt` renseigné et `updatedAt` mis à jour ;
-- toutes les versions sont conservées avec leurs métadonnées, empreintes, tailles, statuts de sécurité et dates de création ;
-- aucun fichier physique n'est supprimé et aucune suppression physique n'est réalisée ;
-- un document déjà supprimé logiquement reste inchangé (suppression logique idempotente, `deletedAt` d'origine conservé) ;
-- un document inexistant lève `DocumentNotFoundException`.
+SQL et filesystem ne partagent pas de transaction ACID. La stratégie appliquée est explicite :
 
-**Ambiguïté de consultation et décision retenue** : le contrat ne comporte qu'une méthode de métadonnées et une méthode de lecture par référence ; il n'existe pas de paramètre « inclure les supprimés » ni de vue administrative distincte. Refuser `metadata()` sur un document supprimé rendrait impossible l'identification de l'état de suppression et de sa date dans le contrat public, alors que les métadonnées doivent être conservées. À l'inverse, autoriser `read()` exposerait le contenu d'un document que la suppression logique doit rendre inaccessible dans les consultations ordinaires.
+### 6.1 Dépôt (`store`)
 
-Décision contractuelle explicite :
+1. Validation de configuration et de taille avant toute écriture.
+2. Calcul de l'empreinte et génération des identifiants/clé.
+3. Écriture physique vérifiée.
+4. Transaction SQL pour le document, la version 1 et la version courante.
+5. Si la transaction échoue ou si le mapping échoue avant commit : rollback SQL puis suppression compensatoire du fichier nouvellement écrit.
 
-| Opération | Document actif | Document supprimé logiquement |
-|---|---|---|
-| `metadata` | Autorisée | Autorisée — retourne `status = logically_deleted` et `deletedAt` (consultation technique d'état) |
-| `versions` | Autorisée | Autorisée — historique technique conservé, ordonné, sans contenu |
-| `verifyIntegrity` | Autorisée | Autorisée — contrôle technique d'intégrité, sans exposition de contenu |
-| `securityStatus` | Autorisée | Autorisée — état technique de sécurité, sans exposition de contenu |
-| `read` | Autorisée | **Refusée** avec `DocumentDeletedException` |
-| `replace` | Autorisée | **Refusée** avec `DocumentDeletedException` (aucune restauration implicite) |
-| `delete` | Effectue la suppression logique | Idempotente, état inchangé |
-| `store` | Crée un nouveau document | Sans objet |
+### 6.2 Remplacement (`replace`)
 
-Le domaine `Documents` reste responsable de ses consultations métier ordinaires : il filtre les documents `logically_deleted` hors des listes et accès fonctionnels normaux, applique les autorisations et décide des règles de conservation. Aucune restauration n'est ajoutée au contrat tant qu'un besoin métier validé ne l'exige pas.
+1. Transaction SQL avec verrouillage `lockForUpdate()` de la ligne document.
+2. Vérification de l'existence et de l'état actif du document, cohérence de la version courante.
+3. Calcul du numéro suivant et écriture vérifiée du nouveau fichier (clé distincte).
+4. Insertion de la version et mise à jour de `current_version_id`, `version_count`, `updated_at`.
+5. En cas d'échec SQL ou de mapping avant commit : rollback, conservation de l'ancienne version et de son fichier, suppression compensatoire du seul nouveau fichier.
 
-### 4.3 Suppression physique et purge
+La contrainte unique `(document_id, version_number)` et le verrou de ligne empêchent les doublons et les trous de numérotation. Sur MySQL/MariaDB, les remplacements concurrents sont sérialisés par le verrou de ligne ; en cas de conflit résiduel, l'opération échoue proprement, compense le nouveau fichier et ne retourne jamais de succès. Aucun retry silencieux n'est effectué.
 
-La suppression physique est une opération distincte de `delete()`. Elle n'est pas exposée dans `StorageService` au LOT 1. Les règles métier de conservation, les autorisations et les décisions de purge appartiennent au domaine `Documents` et à un futur lot dédié ; `Storage` n'a pas à décider quand un fichier physique peut être détruit.
+### 6.3 Suppression logique (`delete`)
 
-### 4.4 Invariants du versionnement et ordre de restitution
+- Transaction SQL avec verrouillage de la ligne document.
+- Aucune opération filesystem, donc aucun risque de fichier supprimé ou de compensation nécessaire.
+- En cas d'échec SQL : rollback complet, état antérieur conservé.
 
-- Toutes les versions sont conservées ; aucune version n'est supprimée par `replace()` ou par la suppression logique.
-- Les numéros de version sont des entiers strictement positifs, séquentiels et consécutifs à partir de 1, sans trou ni doublon : `1, 2, …, N`.
-- Le nombre de versions `versionCount` est strictement positif et correspond à l'historique complet représenté ; la version courante est toujours la dernière version créée, donc `currentVersion->versionNumber === versionCount`.
-- La version courante appartient au document décrit (`currentVersion->documentId === documentId`).
-- L'ordre de restitution de `versions()` est contractuel et déterministe : **numéro de version croissant**. Les implémentations futures ne doivent pas dépendre de l'ordre accidentel d'une requête SQL et doivent garantir cet ordre.
-- Un document supprimé logiquement conserve ses métadonnées, sa dernière version courante et l'intégralité de son historique.
+### 6.4 Lectures et contrôles techniques
 
-### 4.5 Intégrité et empreintes
+- Les lectures de document/version s'exécutent dans une transaction SQL pour observer un état cohérent.
+- Une lecture de fichier manquant, illisible ou incohérent avec les métadonnées lève `StorageOperationException`, sans réparation automatique.
+- `verifyIntegrity` retourne `mismatch` si l'empreinte calculée diffère de l'empreinte persistée ; il ne modifie jamais les métadonnées.
 
-- `FileChecksumData` valide une empreinte SHA-256 hexadécimale minuscule de 64 caractères ; SHA-256 est le seul algorithme pris en charge dans ce lot.
-- `IntegrityCheckData` exige que les deux empreintes comparées utilisent le même algorithme. La comparaison des identifiants d'algorithme et des empreintes est effectuée avec `hash_equals()` en temps constant via `Support\ChecksumComparator`.
-- Le statut `valid` ou `mismatch` doit strictement correspondre au résultat de la comparaison des empreintes ; toute incohérence lève `InvalidStorageRequestException`.
-- Un contrôle d'intégrité ne modifie jamais le document ni ses versions.
+### 6.5 Échec de compensation
 
-## 5. DTO, enums et exceptions publics
+- Si la suppression compensatoire échoue (retour `false`, exception ou fichier toujours présent), l'exception contractuelle indique explicitement que l'opération a échoué **et** que la compensation a échoué.
+- L'erreur initiale sûre est conservée comme exception précédente ; aucune exception SQL/filesystem brute, aucun chemin, aucune clé et aucun contenu n'est exposé.
+- Aucun succès n'est retourné.
+- Aucune réparation automatique ni purge arbitraire n'est mise en place : un fichier orphelin résultant d'une compensation impossible ou d'un arrêt brutal du processus reste un incident à traiter explicitement.
 
-### 5.1 DTO (`App\Shared\Storage\Data`)
+### 6.6 Cas d'incohérence non réparés automatiquement
 
-Tous les DTO sont `final readonly`, suffixés `Data`, sans dépendance Laravel/Eloquent et valident leurs invariants dans le constructeur (`InvalidStorageRequestException`).
+- **Métadonnées présentes, fichier manquant** : `metadata()` reste disponible ; `read()` et `verifyIntegrity()` lèvent `StorageOperationException`.
+- **Fichier présent, métadonnées absentes** : le service ne scanne pas le disque et ne supprime pas automatiquement les fichiers orphelins.
+- **Empreinte persistée incohérente** : `verifyIntegrity()` retourne `mismatch` ; `read()` refuse de retourner le contenu.
+- **Arrêt brutal entre écriture et commit SQL** : fenêtre d'orphelin possible sans confirmation de succès, documentée et non masquée.
 
-| DTO | Propriétés | Règles de validation principales |
-|---|---|---|
-| `DocumentUploadData` | `fileName`, `mimeType`, `contents` | Nom UTF-8 non vide, sans espaces en début/fin, 255 caractères max, différent de `.`/`..`, sans `/`, `\` ni caractère de contrôle ; MIME minuscule `type/sous-type` sans paramètre, 127 caractères max ; contenu binaire non vide, accepté tel quel sans traitement textuel |
-| `DocumentIdentifierData` | `documentId` | UUID valide |
-| `DocumentReferenceData` | `documentId`, `versionNumber` optionnel | UUID valide ; numéro de version positif si fourni ; `null` cible la version courante |
-| `ReplaceDocumentData` | `document`, `newVersion` | Identifiant et contenu candidat validés par composition |
-| `FileChecksumData` | `algorithm`, `hash` | SHA-256 hexadécimal minuscule de 64 caractères |
-| `FileSecurityStatusData` | `status`, `checkedAt` optionnel | `not_scanned`/`pending` sans date ; `clean`/`rejected`/`error` avec date de contrôle obligatoire |
-| `DocumentVersionData` | `versionId`, `documentId`, `versionNumber`, `fileName`, `mimeType`, `sizeBytes`, `checksum`, `securityStatus`, `createdAt` | UUID valides, version positive, nom/MIME valides, taille strictement positive |
-| `DocumentMetadataData` | `documentId`, `versionCount`, `currentVersion`, `createdAt`, `updatedAt`, `status`, `deletedAt` | UUID valide ; `versionCount >= 1` ; version courante du même document et `versionNumber === versionCount` ; dates cohérentes (`createdAt <= currentVersion.createdAt <= updatedAt`, `createdAt <= updatedAt`) ; `active` ⇒ `deletedAt = null` ; `logically_deleted` ⇒ `deletedAt` obligatoire avec `createdAt <= currentVersion.createdAt <= deletedAt <= updatedAt` ; méthode `isDeleted()` |
-| `DocumentVersionsData` | `documentId`, `versions` (liste non vide) | UUID valide ; liste non vide ordonnée par numéro croissant et consécutif à partir de 1 ; versions du même document ; identifiants et numéros uniques ; aucun trou ; ordre incorrect refusé |
-| `DocumentContentData` | `version`, `contents` | Contenu binaire non vide, taille et empreinte SHA-256 conformes aux métadonnées de la version ; aucun traitement textuel |
-| `IntegrityCheckData` | `documentId`, `versionNumber`, `expectedChecksum`, `actualChecksum`, `status`, `checkedAt` | UUID et version valides ; algorithmes identiques ; statut cohérent avec la comparaison en temps constant des empreintes |
+## 7. Gestion des erreurs
 
-### 5.2 Enums (`App\Shared\Storage\Enums`)
+| Situation | Exception / résultat |
+|---|---|
+| DTO invalide ou taille dépassée | `InvalidStorageRequestException` |
+| Document inexistant | `DocumentNotFoundException` |
+| Version inexistante | `DocumentVersionNotFoundException` |
+| Lecture ou remplacement d'un document supprimé | `DocumentDeletedException` |
+| Configuration/disque indisponible ou non privé | `StorageUnavailableException` (message générique) |
+| Échec filesystem, retour `false`/`null`, fichier manquant/illisible, corruption, échec SQL | `StorageOperationException` (message générique) |
+| Compensation impossible | `StorageOperationException` indiquant l'échec initial et l'échec secondaire, avec erreur initiale sûre en `previous` |
+| Empreinte différente lors de `verifyIntegrity` | `IntegrityCheckData` avec `status = mismatch` |
 
-- `ChecksumAlgorithm` : `sha256` (longueur hexadécimale 64).
-- `DocumentStatus` : `active`, `logically_deleted`.
-- `FileSecurityStatus` : `not_scanned`, `pending`, `clean`, `rejected`, `error`.
-- `IntegrityStatus` : `valid`, `mismatch`.
+Les exceptions publiques ne contiennent ni chemin physique, ni clé de stockage, ni identifiant SQL interne, ni exception brute, ni contenu de document.
 
-### 5.3 Exceptions (`App\Shared\Storage\Exceptions`)
+## 8. Sécurité et données
 
-| Exception | Base | Usage |
-|---|---|---|
-| `InvalidStorageRequestException` | `InvalidArgumentException` | Validation des DTO et requêtes invalides |
-| `DocumentNotFoundException` | `RuntimeException` | Document inexistant |
-| `DocumentVersionNotFoundException` | `RuntimeException` | Version inexistante pour un document |
-| `DocumentDeletedException` | `RuntimeException` | Document supprimé logiquement, pour les opérations refusées (`read`, `replace`) |
-| `StorageOperationException` | `RuntimeException` | Échec technique filesystem, y compris retour `false`/`null` avec `throw=false` ; ne doit pas exposer de chemin interne |
-| `StorageUnavailableException` | `RuntimeException` | Service indisponible ou non encore implémenté (implémentation fail-closed du LOT 1) |
+- Le nom original et le type MIME restent déclaratifs et ne prouvent pas le contenu réel ; aucune détection réelle de contenu ni règle antivirus n'est implémentée dans ce lot.
+- Le port `FileSecurityScanner` reste non lié. Les versions sont créées avec `not_scanned` et `security_checked_at = null` ; `securityStatus()` lit uniquement l'état persisté.
+- Le stockage est privé : aucune URL, aucun lien public, aucun endpoint de téléchargement n'est introduit.
+- Les autorisations métier, l'audit et l'orchestration par le domaine `Documents` resteront à intégrer dans les lots suivants.
 
-## 6. Contenu binaire, limites mémoire et évolution future
+## 9. Tests
 
-- Les contenus (`DocumentUploadData::$contents`, `DocumentContentData::$contents`) sont des chaînes PHP binaires : elles acceptent l'octet nul, les octets non UTF-8, les retours ligne et tout autre octet sans normalisation, encodage, `trim()` ni validation textuelle.
-- Les empreintes et tailles sont calculées sur les octets exacts (`strlen`, `hash('sha256', ...)`).
-- **Limite mémoire explicite** : le contenu complet est chargé en mémoire PHP (chaîne). Le contrat LOT 1 ne définit pas de taille maximale au niveau DTO et n'adapte pas la mémoire aux fichiers volumineux ; un fichier plus grand que la mémoire disponible ne pourra pas être traité par cette représentation. Les futures implémentations devront plafonner les tailles au niveau des couches d'entrée ou faire évoluer le contrat vers des flux (`stream`/ressources temporaires) dans un ticket dédié, sans introduire de streaming ni de moteur dans ce lot.
+### 9.1 Tests locaux SQLite `:memory:`
 
-## 7. Abstractions et bindings du LOT 1
+- Tests unitaires (`tests/Unit/Shared/Storage`) : DTO/enums existants et validation des clés internes opaques (`DocumentStorageKeyTest`).
+- Tests fonctionnels (`tests/Feature/Shared/Storage`) :
+  - `StorageFoundationTest` : provider, binding réel en singleton, signature du contrat, indisponibilité, port antivirus non lié ;
+  - `StorageSchemaTest` : tables, colonnes, index, clés étrangères, rollback/réapplication SQLite, contraintes SQL ;
+  - `PrivateDocumentStorageServiceTest` : dépôt, lecture, métadonnées, suppression logique idempotente, remplacement versionné, historique, versions ordonnées, intégrité valide/incohérente, fichier manquant, limite de taille, configuration indisponible, statut de sécurité persisté, absence de fuite de chemin/clé, collisions d'identifiants sans écrasement ;
+  - `PrivateDocumentStorageFailureTest` : échecs SQL injectés par triggers SQLite, compensation après échec SQL, rollback de remplacement/suppression, conflit de version, retours `false`/`true` incohérents de Flysystem, échec d'écriture, échec de compensation, absence d'appel `delete()` filesystem lors de `delete()`.
+- Tests d'architecture existants (`StorageIsolationTest`) conservés et verts.
 
-- `StorageServiceProvider` enregistre `StorageService` en singleton vers `UnavailableStorageService`.
-- `UnavailableStorageService` implémente toutes les méthodes du contrat et lève systématiquement `StorageUnavailableException` avec un message générique ; aucune écriture, lecture, suppression logique, suppression physique ou simulation de fichier n'est effectuée.
-- `Security\FileSecurityScanner` est un port interne d'intégration antivirus future ; il n'a volontairement ni implémentation ni binding dans le LOT 1. Aucun statut de sécurité effectif n'est simulé.
-- `Support\ChecksumComparator` est un utilitaire interne de comparaison d'empreintes et d'algorithmes en temps constant, sans dépendance Laravel.
-- `DocumentsServiceProvider` reste inchangé et vide ; aucun code métier du domaine `Documents` n'est ajouté. Le contrat est néanmoins injectable dans le domaine par le conteneur Laravel via son namespace public.
+### 9.2 Tests d'intégration SQL MySQL 8.4 / MariaDB 11.4
 
-## 8. Tests et garde-fous ajoutés
+Ajoutés sous `tests/Integration/Storage` selon les conventions existantes (`SqlIntegrationTestCase`, base dédiée autorisée, garde d'autorisation) :
 
-- **Unitaires** (`tests/Unit/Shared/Storage`) : valeurs des enums (dont `DocumentStatus`), validations des 11 DTO, immuabilité, contenus binaires non altérés, invariants de versionnement et de collection ordonnée, cohérence des dates et de la suppression logique, comparaison d'empreintes en temps constant et rejet d'algorithmes incompatibles au niveau du comparateur.
-- **Fonctionnels** (`tests/Feature/Shared/Storage/StorageFoundationTest.php`) : provider enregistré une fois, résolution du contrat vers l'implémentation fail-closed en singleton, signatures publiques attendues, sémantique documentée de suppression logique sans purge physique ni restauration, refus de chaque opération avec `StorageUnavailableException`, existence non liée du port antivirus, hiérarchie des exceptions.
-- **Architecture** (`tests/Feature/Architecture/StorageIsolationTest.php`) : neutralité Laravel/Flysystem des namespaces publics, absence de chemins/disques/URL dans le contrat et les DTO, aucun accès aux domaines ou autres services partagés, absence de dépendance entrante, non-réutilisation de `BackupStorage`, consommation future limitée aux namespaces publics `Contracts`, `Data`, `Enums`, `Exceptions`.
-- Les garde-fous existants (`SharedIsolationTest`, `ContractsConventionTest`, `DtoConventionTest`, `DomainDependenciesTest`) restent applicables et n'ont pas été affaiblis.
+- `SqlStorageSchemaTest` : migrations, tables, colonnes, index, clés étrangères, moteur InnoDB, rollback/réapplication ;
+- `SqlStorageConstraintsTest` : doublons, orphelins, référence croisée de version courante, suppression parentale restreinte ;
+- `SqlStorageConcurrencyTest` : remplacements concurrents via deux processus SQL indépendants, versions `[1, 2, 3]` uniques et consécutives, aucun fichier orphelin.
 
-## 9. Hors périmètre du LOT 1 et points à traiter dans les lots suivants
+Ces tests sont intégrés aux suites `phpunit.mysql.xml` et `phpunit.mariadb.xml` (`SqlIntegration`) et doivent être exécutés sur une instance isolée explicitement autorisée (local ou CI).
 
-- Moteur de stockage effectif sur le disque privé `local` et gestion des erreurs `throw=false`.
-- Persistance SQL des documents et versions, migrations, modèles internes, contraintes d'unicité et concurrence.
-- Stratégie transactionnelle/compensatoire du remplacement et de la suppression logique (fichiers orphelins, pannes partielles).
-- Permissions `documents.*`, policies, règles de périmètre et orchestration `Documents`.
-- Intégration Audit des opérations métier, dont `sensitive_data.downloaded`.
-- Intégration antivirus réelle, statuts effectifs et décisions de quarantaine/rejet ; aucun scanner autonome n'est livré.
-- Adaptateur S3 ou autre backend, streaming des fichiers volumineux, URLs temporaires et téléchargement HTTP.
-- Rétention métier, opération distincte de suppression physique/purge soumise aux règles de conservation, restauration éventuelle et chiffrement au repos éventuel.
-- Interface Filament/Livewire.
+### 9.3 Contrôles exécutés dans le cadre du LOT 2
+
+- `composer test` : suite Unit/Feature sur SQLite `:memory:` verte (un test existant de liens symboliques est ignoré par la plateforme Windows).
+- `composer analyse` : PHPStan/Larastan sans erreur.
+- `vendor/bin/pint --test` : formatage conforme.
+- `composer validate --no-check-publish` : valide.
+- `npm run build` : build Vite réussi (via `npm.cmd`/`cmd /c` sous Windows).
+- `git diff --check` : aucun problème de whitespace.
+- Les tests d'intégration SQL (`tests/Integration/Storage`) n'ont pas été exécutés localement faute de cible MySQL/MariaDB isolée explicitement autorisée ; ils sont destinés aux configurations `phpunit.mysql.xml` et `phpunit.mariadb.xml` de la CI.
+
+## 10. Limites restantes
+
+- Pas de streaming ni de traitement de fichiers volumineux ; limite mémoire liée à la chaîne binaire (10 Mio par défaut).
+- Pas de purge physique, de rétention métier ni de restauration de document supprimé.
+- Pas de réparation automatique des incohérences fichier/métadonnées ni de nettoyage des orphelins.
+- Pas d'antivirus réel, de quarantaine ni de détection de contenu ; statut `not_scanned` par défaut.
+- Pas de backend S3, d'URL temporaire, d'API HTTP, d'écran Filament/Livewire.
+- Pas d'autorisations métier, de policies, d'audit ni d'orchestration par le domaine `Documents`.
+- L'audit final du LOT 2 et les lots 3 à 5 restent hors de ce document.

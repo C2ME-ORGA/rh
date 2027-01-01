@@ -20,7 +20,7 @@ use App\Shared\Storage\Exceptions\StorageOperationException;
 use App\Shared\Storage\Exceptions\StorageUnavailableException;
 use App\Shared\Storage\Providers\StorageServiceProvider;
 use App\Shared\Storage\Security\FileSecurityScanner;
-use App\Shared\Storage\Services\UnavailableStorageService;
+use App\Shared\Storage\Services\PrivateDocumentStorageService;
 use InvalidArgumentException;
 use ReflectionClass;
 use ReflectionNamedType;
@@ -69,11 +69,11 @@ class StorageFoundationTest extends TestCase
         );
     }
 
-    public function test_public_contract_resolves_to_a_singleton_fail_closed_implementation(): void
+    public function test_public_contract_resolves_to_a_singleton_real_implementation(): void
     {
         $storage = $this->app->make(StorageService::class);
 
-        $this->assertInstanceOf(UnavailableStorageService::class, $storage);
+        $this->assertInstanceOf(PrivateDocumentStorageService::class, $storage);
         $this->assertSame($storage, $this->app->make(StorageService::class));
     }
 
@@ -166,8 +166,9 @@ class StorageFoundationTest extends TestCase
         }
     }
 
-    public function test_fail_closed_implementation_rejects_every_operation_without_side_effect(): void
+    public function test_unsafe_or_unavailable_storage_rejects_every_operation_without_side_effect(): void
     {
+        config()->set('filesystems.disks.local.driver', 's3');
         $storage = $this->app->make(StorageService::class);
 
         $operations = [
@@ -184,7 +185,7 @@ class StorageFoundationTest extends TestCase
         foreach ($operations as $operation => $call) {
             try {
                 $call();
-                $this->fail("L'opération {$operation} ne doit pas réussir sans moteur de stockage.");
+                $this->fail("L'opération {$operation} ne doit pas réussir sans stockage privé local disponible.");
             } catch (StorageUnavailableException $exception) {
                 $this->assertSame(
                     'Le service de stockage documentaire est indisponible.',
