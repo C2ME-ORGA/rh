@@ -241,9 +241,11 @@ final class ConcurrencyOrchestrator
             $report['workers'] = $reportedWorkers;
         }
 
-        $prefix = str_starts_with($this->context->scenarioCode, 'D-')
-            ? '[SQL-TRANSACTION]'
-            : '[SQL-CONCURRENCY]';
+        $prefix = match (true) {
+            str_starts_with($this->context->scenarioCode, 'E-') => '[NOTIFICATION-E]',
+            str_starts_with($this->context->scenarioCode, 'D-') => '[SQL-TRANSACTION]',
+            default => '[SQL-CONCURRENCY]',
+        };
 
         fwrite(
             STDOUT,

@@ -802,3 +802,92 @@ vendor\bin\pest --configuration=phpunit.mariadb.xml --testsuite=SqlTransactions 
 ```
 
 Le profil STANDARD est exécuté en CI dans le job `sql-integration` après `SqlConcurrency`. Le profil STRESS reste local ou manuel ; il utilise les variables bornées communes `SQL_CONCURRENCY_*` décrites dans [`docs/sql-integration-tests.md`](sql-integration-tests.md).
+
+## 28. Validation réelle Redis, queue, SMTP, chiffrement, charge et incidents (sous-lot 5, étape E)
+
+L’étape E ajoute la suite dédiée `tests/Integration/Notifications/Infrastructure` exécutée par la suite PHPUnit `SqlInfrastructure` des configurations MySQL et MariaDB. Elle réutilise le harnais multi-processus C/D (`ScenarioContext`, `WorkerProcess`, `WorkerEntryPoint`, `SqlStatementProbe`) et n’introduit aucune modification des services métier, transitions, migrations, règles de retry, d’idempotence, de chiffrement ou de SMTP.
+
+### 28.1 Architecture Redis, queue et workers
+
+- Redis est utilisé avec le client `phpredis` et un conteneur temporaire isolé, sans volume persistant. En local, le conteneur de validation est `rc246-redis-e-validation` sur `127.0.0.1:36379` ; en CI, `E_REDIS_CONTAINER` reçoit l’identifiant du service Redis du job (`${{ job.services.redis.id }}`). Seul ce conteneur de test est arrêté, redémarré ou vidé par `RedisServiceControl`.
+- La connexion de queue validée est la connexion Laravel `redis` réelle, avec la file dédiée `notifications-e` (`REDIS_QUEUE`). Les bases Redis 0 (queue) et 1 (cache) sont vidées avant et après chaque test ; aucun driver `sync`, fake ou mock n’est utilisé dans cette suite.
+- Un worker réel est lancé via `tests/Support/Infrastructure/queue-worker.php`, qui exécute `php artisan queue:work` avec la connexion `redis`, la file `notifications-e`, `--tries=1`, `--timeout=60`, `--sleep=0`, `--memory=256` et `--stop-when-empty`. Le wrapper mesure uniquement les événements réels (`JobProcessing`, `JobProcessed`, `JobFailed`, `JobExceptionOccurred`), la mémoire et les erreurs SQL capturées par `SqlStatementProbe`.
+- Paramètres validés : `queue.connections.redis.retry_after = 90` s, timeout worker et job `60` s (`#[Timeout(60)]`, `#[Tries(1)]`), timeout SMTP configurables (par défaut 10 s dans le harnais, 30 s en exploitation), `notifications.dispatch.reservation_seconds = 900` s. La cohérence attendue est `mail timeout < worker timeout < retry_after` ; E-22 vérifie les valeurs 2 s, 60 s et 90 s.
+- Les réservations de dispatch sont persistées dans `notification_distributions` (`dispatch_reserved_until`, `last_dispatched_at`, `dispatch_count`). Un doublon de job est absorbé par la revendication atomique et le claim token : un seul claim effectif, une seule tentative et un seul effet métier par distribution.
+- Le mutex du scheduler est testé avec le store Redis réel (`schedule_lock_store = redis`, `on_one_server = true`). L’indisponibilité Redis rend l’échec de verrouillage identifiable (`RedisException`) sans fallback distribué fictif (E-08). L’expiration du mutex est provoquée uniquement par un TTL Redis contrôlé sur le verrou de test, sans modifier la durée métier (E-09).
+- En cas de perte ou d’interruption Redis pendant une réservation, la distribution reste persistée en SQL ; la maintenance récupère les réservations expirées (`dispatchDue`) et republie le job dans Redis sans faux succès. Une interruption pendant la consommation ne crée pas de second effet métier : la finalisation SQL reste corrélée au seul envoi effectif (E-02, E-03, E-06, E-10, E-33, E-37).
+
+### 28.2 SMTP réel, Mailpit et serveur programmable
+
+- Mailpit réel reçoit les messages Laravel via SMTP sur un port dédié (`127.0.0.1:33125` en local ; `33125:1025` en CI) et expose l’API HTTP (`127.0.0.1:33126` ; `33126:8025`). Les tests vérifient le comptage des messages reçus (`total`), les métadonnées, le `Message-ID` et la référence fournisseur.
+- Le serveur SMTP programmable PHP dédié (`tests/Support/Infrastructure/programmable-smtp-server.php`) est lancé dans un processus séparé sur un port local libre. Il couvre les réponses `4xx` (préfixe `4.0.0`), `5xx` (préfixe `5.0.0`), la connexion refusée, le délai avant réponse, la coupure pendant DATA, l’acceptation suivie d’une perte de réponse et la réponse lente. Il journalise uniquement des métadonnées synthétiques.
+- Pour E-17, le serveur programmable en mode `accept_then_disconnect` relaie le message brut effectivement reçu à Mailpit avant de couper la réponse au worker. Le comptage Mailpit est donc réel pour les deux scénarios E-17 et E-18 : E-17 vérifie qu’un message est présent dans Mailpit malgré l’absence d’accusé reçu par le worker, et que la maintenance ne le renvoie jamais ; E-18 tue un worker réel après acceptation Mailpit, détecte la tentative stale et la réconcilie en `uncertain` sans second message.
+- Classification observée : `4xx` → `temporary` avec `retry_pending`, `next_attempt_at` persisté, compteur et job retardé ; `5xx` → `definitive` avec `definitive_failed` sans reprise ; toute `TransportException` ambiguë (connexion refusée avant envoi, timeout, coupure, perte de réponse) → `uncertain` avec `transport_ambiguous` et aucun retry automatique. Le système ne prétend jamais qu’une acceptation distante est annulée par un rollback SQL ou un fencing.
+- La référence fournisseur `provider_reference` est persistée uniquement lorsqu’un identifiant est effectivement retourné par le transport. Avec Mailpit, l’identifiant du message effectivement reçu est retrouvé dans la réponse SMTP et comparé à `notification_attempts.provider_reference` ; aucune référence synthétique n’est inventée (E-11, E-21).
+- Limite explicite de fencing SMTP : un ancien token SQL ne peut plus finaliser la distribution ni la tentative, mais ne peut pas annuler un message déjà accepté par un serveur SMTP externe (E-19). Mailpit conserve la trace du message accepté ; la distribution reste `uncertain`.
+
+### 28.3 Chiffrement et rotation avec clés temporaires
+
+- Le harnais utilise exclusivement des clés temporaires dérivées de `InfrastructureEnvironment::testAppKey()` (octets de test synthétiques). Aucune clé de production, aucun payload déchiffré et aucune clé ne sont écrits dans les rapports.
+- E-23 à E-32 vérifient l’enveloppe versionnée `c2me-notification-payload` (`version = 1`), l’absence de clair dans les colonnes chiffrées, le déchiffrement des payloads historiques avec `APP_PREVIOUS_KEYS`, le remplacement de la clé principale, plusieurs clés précédentes, l’échec fermé en cas de clé absente ou mal formée, le refus d’une version d’enveloppe inconnue et d’un payload corrompu.
+- La rotation ne modifie pas les règles métier de `NotificationKeyRing` ou de `NotificationPayloadCipher`. Les empreintes et l’idempotence restent cohérentes après rotation (E-31) ; une nouvelle demande utilise la clé courante tandis que les données historiques restent déchiffrables avec le trousseau explicitement configuré (E-32, E-38).
+
+### 28.4 Tests de charge STANDARD et métriques
+
+Les cibles exécutées sont 100 demandes/4 workers, 500 demandes/8 workers et 1000 demandes/16 workers, uniquement en profil `STANDARD`, sur chaque combinaison PHP 8.4/8.5 × MySQL 8.4/MariaDB 11.4. Le canal e-mail réel vers Mailpit est utilisé afin de disposer d’un accusé externe vérifiable et d’éviter de confondre la charge avec le défaut interne concurrent décrit ci-dessous. Chaque demande est enregistrée dans le registre SQL réel, chaque job est publié dans Redis et consommé par de vrais workers ; un job dupliqué supplémentaire est publié volontairement pour mesurer son absorption (un seul effet métier, un seul message accepté par demande).
+
+Mesures collectées dans le JSON `E-LOAD-*` :
+
+- `creation_ms` : durée du `dispatch()` hors callbacks de publication Redis mesurés ; `publication_ms` : durée cumulée des événements `JobQueueing`→`JobQueued` (et du push du doublon) ; `dispatch_total_ms` : durée totale de la phase de dispatch ;
+- `queue_wait_ms` : délai entre la fin du dispatch et le premier `JobProcessing` observé par les workers ; `execution_ms` : intervalle entre le premier `JobProcessing` et le dernier `JobProcessed` ;
+- `finalization_ms_total` / `finalization_ms_average` : durée SQL cumulée/moyenne des `UPDATE` de finalisation réussie (`notification_distributions` et `notification_attempts`) mesurée dans le wrapper worker par `QueryExecuted` ;
+- `end_to_end_ms`, `throughput_requests_per_second`, mémoire maximale et totale des workers, nombre de jobs publiés/consommés, doublons absorbés, retries, distributions `uncertain`, erreurs SQL (`probe_errors`), exceptions worker, messages acceptés par Mailpit ;
+- `accepted_messages` utilise le delta de `RuntimeStats.SMTPAccepted` de Mailpit, ce qui reste exact même si Mailpit a une rétention limitée (`--max` par défaut 500) ; `retained_messages` indique le nombre encore conservé par l’API. `smtp_rejected_messages` est vérifié à zéro. La référence fournisseur unique et le nombre d’essais réussis sont contrôlés en SQL.
+- Après la charge, un job interne de sonde est injecté puis perdu du Redis, sa réservation est expirée et la maintenance le récupère ; `recovery_ms` mesure cette récupération après incident.
+
+Les résultats détaillés par moteur et version PHP sont consignés dans [`docs/sql-integration-tests.md`](sql-integration-tests.md), chapitre 10, avec les valeurs observées lors des validations locales. Les durées locales MySQL sont dominées par la latence de synchronisation disque de Docker Desktop sous Windows ; elles ne doivent pas être lues comme un benchmark de production.
+
+### 28.5 Incidents combinés E-33 à E-40
+
+| Scénario | Objet et vérifications |
+|---|---|
+| E-33 | Redis indisponible avant publication puis rétabli : les distributions restent `planned` sans réservation active, la maintenance republie trois jobs et un worker réel les finalise tous une fois. |
+| E-34 | SMTP indisponible puis rétabli : seul `retry_pending` est repris après restauration ; l’état `uncertain` reste protégé et n’est pas renvoyé ; un seul message Mailpit accepté. |
+| E-35 | Worker tué pendant l’exécution après marqueur `execution_started_at` : la tentative stale est réconciliée en `uncertain`, sans faux succès ni renvoi. |
+| E-36 | SQL indisponible pendant la finalisation d’un worker après acceptation Mailpit : aucun succès fictif n’est persisté, la maintenance réconcilie en `uncertain` et Mailpit conserve exactement un message. |
+| E-37 | Redis et worker interrompus ensemble : la distribution en cours devient `uncertain` sans renvoi, la distribution persistée encore `planned` est republiée par la maintenance et consommée exactement une fois. |
+| E-38 | Rotation de clé entre deux lots de 20 demandes e-mail sous charge de 4 workers : les 40 payloads ancien/nouveau sont déchiffrés, 40 distributions réussissent et 40 messages sont acceptés par Mailpit. |
+| E-39 | Queue saturée par un dispatch massif de 100 demandes internes puis vidage de Redis : les réservations SQL restent cohérentes, la maintenance republie les 100 jobs et le worker les finalise tous sans perte silencieuse. |
+| E-40 | Workers réels et maintenance exécutés simultanément sur 40 demandes e-mail et une distribution stale : les 40 vivantes réussissent, la stale est réconciliée en `uncertain`, Mailpit compte 40 messages (aucun renvoi de la stale). |
+
+### 28.6 Défaut de concurrence découvert pendant l’étape E, correction ciblée et validation
+
+#### 28.6.1 Défaut historique constaté
+
+Conformément aux consignes initiales de l’étape E, le défaut suivant a d’abord été documenté sans modification du code métier, des migrations, des transitions ou des règles de retry. L’historique est conservé ci-dessous ; il est désormais corrigé par la correction ciblée décrite en 28.6.2.
+
+- **Composant concerné** : canal interne `App\Shared\Notifications\Channels\IdempotentDatabaseChannel` (parcours `NotificationChannelExecutor::sendInternal()`), avec `NotificationDistributionProcessor` et `NotificationFailureClassifier` en aval.
+- **Scénario reproductible** : E-07 (`test_e07_multiple_real_redis_workers_consume_without_duplicates`) avec 24 demandes internes, 4 workers Laravel réels sur la queue Redis réelle, MySQL 8.4 ou MariaDB 11.4. Commande : `vendor\bin\pest --configuration=phpunit.mysql.xml --testsuite=SqlInfrastructure --filter=QueueRedisInfrastructureTest --do-not-cache-result` (ou `phpunit.mariadb.xml` avec le port MariaDB de test). Les scénarios E-10 et E-04 manifestaient le même défaut lorsque plusieurs workers internes traitent des distributions distinctes en parallèle (E-04 pouvait passer selon l’ordonnancement).
+- **Comportement attendu** : toutes les distributions internes concurrentes réussissent une seule fois, avec une tentative et une notification native par distribution, sans deadlock SQL.
+- **Comportement historique observé** : les workers consommaient bien tous les jobs Redis (sortie code 0, `failed_jobs = 0`, `exception_count = 0`), mais la sonde SQL observait des deadlocks InnoDB `SQLSTATE 40001` / code natif `1213` sur l’insertion `INSERT INTO notifications`. Le classifieur transformait l’erreur en `internal/persistence_failure`, puis le processeur, après le marqueur d’exécution, finalisait la distribution en `uncertain` sans notification native ni retry automatique. Le déclenchement était non déterministe selon l’ordonnancement des workers : exemples mesurés en MySQL 8.4.11 : E-04 `1 succeeded / 1 uncertain`, `1` deadlock ; E-07 `15 succeeded / 9 uncertain`, `9` deadlocks, `24` tentatives, `15` notifications, `0` job Laravel en échec ; E-10 `7 succeeded / 9 uncertain`, `9` deadlocks. Sur la matrice initiale MySQL 8.4.13 / MariaDB 11.4.14, E-07 avait varié de `15 succeeded / 9 uncertain` à `24 succeeded / 0 uncertain` et E-10 de `7 succeeded / 9 uncertain` à `16 succeeded / 0 uncertain` selon l’exécution ; E-04 avait échoué dans certaines exécutions (`1 succeeded / 1 uncertain`) et réussi dans d’autres. Les échecs étaient reproductibles sur MySQL 8.4 et MariaDB 11.4, avec PHP 8.4 et PHP 8.5, dès que le chevauchement des insertions provoquait le cycle de verrous.
+- **Cause technique historique** : l’ordre de verrouillage du canal interne exécutait `SELECT ... FOR UPDATE` sur une ligne de `notifications` inexistante (identifiant UUID aléatoire) avant l’insertion. Sous `REPEATABLE READ`, InnoDB posait des verrous de gap autour de la clé primaire ; les transactions concurrentes qui inséraient ensuite leurs UUID aléatoires dans la même table se bloquaient mutuellement (`40001`/`1213`) au niveau de `INSERT INTO notifications`. La sonde de test capture le code moteur avant que le service ne masque l’exception.
+- **Conséquences historiques** : sous workers internes concurrents, des notifications internes pouvaient être perdues fonctionnellement et marquées `uncertain` à tort, sans reprise automatique ; les jobs Redis étaient pourtant tous consommés et `failed_jobs` restait vide. Aucune correction n’avait été appliquée dans l’étape E initiale et aucun commit de l’étape E n’avait été créé tant que ce défaut bloquait l’acceptation. E-07 et E-10 reproduisaient le défaut, E-04 pouvait échouer selon l’ordonnancement ; ces tests émettaient les métriques SQL observées avant leurs assertions en échec.
+
+#### 28.6.2 Correction ciblée réalisée
+
+La correction a été livrée par le commit local `9a30a670e63af07accbcca2e6ebab0414c0d3add`, limité au canal interne `IdempotentDatabaseChannel` et à ses tests.
+
+- **Insertion directe** : le verrouillage préalable d’une notification inexistante a été supprimé. Le canal verrouille toujours la distribution puis la tentative et vérifie le fencing (`claim_token`, statut, numéro de tentative et `execution_started_at`) avant d’exécuter l’insertion.
+- **Savepoint Laravel** : l’insertion est tentée dans une transaction imbriquée `DB::transaction()` qui crée un savepoint sur MySQL/MariaDB et SQLite. En cas de violation unique, seul ce savepoint est annulé ; la transaction externe, les verrous distribution/tentative et le fencing restent actifs.
+- **Collision stricte** : seule une collision désignant la clé primaire attendue entre dans le chemin de récupération (`notifications.PRIMARY` sur MySQL/MariaDB, colonnes `['id']` sur SQLite). Une violation d’un autre index unique est propagée.
+- **Relecture courante** : après le rollback du savepoint, la notification existante est relue avec `sharedLock()` (`LOCK IN SHARE MODE`), donc en lecture courante sans dépendre d’un snapshot `REPEATABLE READ` ancien. Elle est validée avec `assertExistingMatches()` ; une notification divergente produit `internal_idempotency_conflict` et n’est jamais écrasée.
+- **Erreurs conservées** : les deadlocks InnoDB, timeouts de verrouillage, pertes de connexion et erreurs SQL génériques ne sont jamais assimilés à une collision d’idempotence. Aucun changement n’a été apporté à `NotificationFailureClassifier`, au processeur, aux transitions, aux retries, aux migrations ou aux règles SMTP.
+- **Preuves transactionnelles** : `InternalChannelTransactionTest` vérifie sur MySQL 8.4 et MariaDB 11.4, avec PHP 8.4 et PHP 8.5, la relecture courante malgré un snapshot `REPEATABLE READ` antérieur, le maintien des verrous distribution/tentative après rollback du savepoint (timeout `1205` observé depuis une connexion indépendante), le refus d’une collision divergente, le rejet d’un autre index unique, la non-récupération d’un timeout, d’un deadlock InnoDB contrôlé et d’une perte réelle de connexion.
+
+#### 28.6.3 Validation de la correction et limites
+
+- **E-04** : 2 distributions, 2 tentatives, 2 notifications, 0 `uncertain`, 0 deadlock sur MySQL 8.4 et MariaDB 11.4.
+- **E-07** : 24 distributions, 24 tentatives, 24 notifications, 0 `uncertain`, 0 deadlock et 0 job échoué sur MySQL 8.4 et MariaDB 11.4.
+- **E-10** : 16 distributions, 16 tentatives, 16 notifications, 0 `uncertain`, 0 deadlock sur MySQL 8.4 et MariaDB 11.4.
+- Les scénarios E-04, E-07 et E-10 ont été répétés cinq fois sur chacune des quatre combinaisons PHP 8.4/8.5 × MySQL 8.4/MariaDB 11.4 (60 exécutions ciblées réussies), puis la suite d’infrastructure E complète a été exécutée sur les quatre combinaisons.
+- La validation locale complète couvre les scénarios SQL et E réels sur les deux moteurs et les deux versions PHP ; elle ne remplace pas une validation de production et ne démontre pas les résultats GitHub Actions tant que le workflow n’est pas poussé. Les limites intrinsèques du fencing SMTP et de la rétention Mailpit décrites ci-dessus restent inchangées.

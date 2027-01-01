@@ -22,7 +22,7 @@ final readonly class ScenarioContext
 
     public static function create(string $scenarioCode): self
     {
-        if (preg_match('/^[CD]-[0-9]{2}$/D', $scenarioCode) !== 1) {
+        if (preg_match('/^[CDE]-[0-9]{2}$/D', $scenarioCode) !== 1) {
             throw new InvalidArgumentException('Identifiant de scénario invalide.');
         }
 

@@ -19,6 +19,7 @@ final class WorkerProcess
 
     /**
      * @param  array<string, mixed>  $parameters
+     * @param  array<string, string>  $environment
      */
     public function __construct(
         private readonly ScenarioContext $context,
@@ -26,13 +27,14 @@ final class WorkerProcess
         private readonly string $operation,
         string $specPath,
         int $timeoutSeconds,
+        array $environment = [],
     ) {
         $workerScript = base_path('tests/Support/Concurrency/worker.php');
 
         $this->process = new Process(
             [PHP_BINARY, $workerScript, $specPath],
             base_path(),
-            [
+            array_merge([
                 'APP_ENV' => 'testing',
                 'DB_CONNECTION' => self::environmentValue('SQL_INTEGRATION_ENGINE') ?? 'mysql',
                 'DB_DATABASE' => 'rh_c2me_test',
@@ -43,7 +45,7 @@ final class WorkerProcess
                 'CACHE_STORE' => 'array',
                 'SESSION_DRIVER' => 'array',
                 'MAIL_MAILER' => 'array',
-            ],
+            ], $environment),
             null,
             $timeoutSeconds,
         );

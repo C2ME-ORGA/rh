@@ -81,7 +81,7 @@ jobs:
   sql-integration:
     name: Intégration SQL (PHP ${{ matrix.php }}, ${{ matrix.engine }} ${{ matrix.version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -123,6 +123,27 @@ jobs:
           --health-timeout=5s
           --health-retries=20
           --health-start-period=10s
+      redis:
+        image: redis:latest
+        ports:
+          - 36379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+          --health-start-period=5s
+      mailpit:
+        image: axllent/mailpit:latest
+        ports:
+          - 33125:1025
+          - 33126:8025
+        options: >-
+          --health-cmd="/mailpit readyz"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+          --health-start-period=5s
 
     env:
       DB_HOST: 127.0.0.1
@@ -132,6 +153,11 @@ jobs:
       DB_PASSWORD: rh_c2me_test
       SQL_INTEGRATION_ENGINE: ${{ matrix.engine }}
       SQL_INTEGRATION_VERSION: ${{ matrix.version }}
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: "36379"
+      MAILPIT_SMTP_PORT: "33125"
+      MAILPIT_HTTP_URL: http://127.0.0.1:33126
+      SQL_CONCURRENCY_PROFILE: standard
 
     steps:
       - name: Checkout du dépôt
@@ -141,10 +167,10 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: mbstring, xml, curl, zip, intl, bcmath, pdo_mysql
+          extensions: mbstring, xml, curl, zip, intl, bcmath, pdo_mysql, redis
           coverage: none
 
-      - name: Vérifier les versions PHP, Composer et pdo_mysql
+      - name: Vérifier les versions PHP, Composer, pdo_mysql et redis
         run: |
           php --version
           php -m
@@ -168,3 +194,29 @@ jobs:
         env:
           SQL_CONCURRENCY_PROFILE: standard
         run: vendor/bin/pest --configuration="phpunit.${{ matrix.engine }}.xml" --testsuite=SqlTransactions --do-not-cache-result
+
+      - name: Exécuter les tests Redis et queue réels
+        env:
+          E_REDIS_CONTAINER: ${{ job.services.redis.id }}
+        run: vendor/bin/pest --configuration="phpunit.${{ matrix.engine }}.xml" --testsuite=SqlInfrastructure --filter=QueueRedisInfrastructureTest --do-not-cache-result
+
+      - name: Exécuter les tests SMTP réels
+        env:
+          E_REDIS_CONTAINER: ${{ job.services.redis.id }}
+        run: vendor/bin/pest --configuration="phpunit.${{ matrix.engine }}.xml" --testsuite=SqlInfrastructure --filter=SmtpInfrastructureTest --do-not-cache-result
+
+      - name: Exécuter les tests cryptographiques et de rotation
+        env:
+          E_REDIS_CONTAINER: ${{ job.services.redis.id }}
+        run: vendor/bin/pest --configuration="phpunit.${{ matrix.engine }}.xml" --testsuite=SqlInfrastructure --filter=CryptographyRotationTest --do-not-cache-result
+
+      - name: Exécuter les incidents combinés
+        env:
+          E_REDIS_CONTAINER: ${{ job.services.redis.id }}
+        run: vendor/bin/pest --configuration="phpunit.${{ matrix.engine }}.xml" --testsuite=SqlInfrastructure --filter=CombinedIncidentTest --do-not-cache-result
+
+      - name: Exécuter les tests de charge STANDARD
+        env:
+          E_REDIS_CONTAINER: ${{ job.services.redis.id }}
+          SQL_CONCURRENCY_PROFILE: standard
+        run: vendor/bin/pest --configuration="phpunit.${{ matrix.engine }}.xml" --testsuite=SqlInfrastructure --filter=NotificationLoadTest --do-not-cache-result

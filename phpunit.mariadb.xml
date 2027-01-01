@@ -9,12 +9,16 @@
             <directory>tests/Integration</directory>
             <exclude>tests/Integration/Notifications/Concurrency</exclude>
             <exclude>tests/Integration/Notifications/Transactions</exclude>
+            <exclude>tests/Integration/Notifications/Infrastructure</exclude>
         </testsuite>
         <testsuite name="SqlConcurrency">
             <directory>tests/Integration/Notifications/Concurrency</directory>
         </testsuite>
         <testsuite name="SqlTransactions">
             <directory>tests/Integration/Notifications/Transactions</directory>
+        </testsuite>
+        <testsuite name="SqlInfrastructure">
+            <directory>tests/Integration/Notifications/Infrastructure</directory>
         </testsuite>
     </testsuites>
     <source>
@@ -39,6 +43,13 @@
         <env name="SQL_INTEGRATION_ENGINE" value="mariadb" force="true"/>
         <env name="SQL_INTEGRATION_VERSION" value="11.4" force="true"/>
         <env name="MAIL_MAILER" value="array"/>
+        <env name="MAILPIT_SMTP_PORT" value="33125"/>
+        <env name="MAILPIT_HTTP_URL" value="http://127.0.0.1:33126"/>
+        <env name="REDIS_HOST" value="127.0.0.1"/>
+        <env name="REDIS_PORT" value="36379"/>
+        <env name="REDIS_DB" value="0"/>
+        <env name="REDIS_CACHE_DB" value="1"/>
+        <env name="E_REDIS_CONTAINER" value="rc246-redis-e-validation"/>
         <env name="QUEUE_CONNECTION" value="sync"/>
         <env name="SESSION_DRIVER" value="array"/>
         <env name="AUDIT_ALERT_DEDUP_STORE" value="array"/>

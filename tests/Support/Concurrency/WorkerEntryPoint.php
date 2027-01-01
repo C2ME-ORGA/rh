@@ -9,11 +9,13 @@ use App\Shared\Notifications\Data\NotificationRequestData;
 use App\Shared\Notifications\Enums\NotificationChannel;
 use App\Shared\Notifications\Exceptions\NotificationIdempotencyConflictException;
 use App\Shared\Notifications\Jobs\SendNotificationDistribution;
+use App\Shared\Notifications\Services\NotificationChannelExecutor;
 use App\Shared\Notifications\Services\NotificationDistributionClaimer;
 use App\Shared\Notifications\Services\NotificationDistributionExecutionGuard;
 use App\Shared\Notifications\Services\NotificationDistributionFinalizer;
 use App\Shared\Notifications\Services\NotificationDistributionScheduler;
 use App\Shared\Notifications\Services\NotificationMaintenanceService;
+use App\Shared\Notifications\Services\NotificationPayloadLoader;
 use App\Shared\Notifications\Services\NotificationReconciliationService;
 use App\Shared\Notifications\Services\NotificationRegistry;
 use App\Shared\Notifications\Support\NotificationDistributionClaim;
@@ -57,13 +59,18 @@ final class WorkerEntryPoint
             $application = require dirname(__DIR__, 3).'/bootstrap/app.php';
             $application->make(ConsoleKernel::class)->bootstrap();
 
-            config()->set([
+            $runtimeConfig = [
                 'queue.default' => 'sync',
                 'cache.default' => 'array',
                 'session.driver' => 'array',
-                'mail.default' => 'array',
                 'notifications.reconciliation.stale_after_seconds' => $spec['stale_after_seconds'],
-            ]);
+            ];
+
+            if (! str_starts_with($spec['scenario_code'], 'E-')) {
+                $runtimeConfig['mail.default'] = 'array';
+            }
+
+            config()->set($runtimeConfig);
 
             $guard = SqlServerGuard::fromEnvironment();
             $connection = DB::connection();
@@ -300,6 +307,14 @@ final class WorkerEntryPoint
             ),
             'lock_timeout_victim' => self::lockTimeoutVictim($parameters, $connectionId),
             'rollback_then_reclaim' => self::rollbackThenReclaim($parameters, $connectionId),
+            'email_execute_pause_then_finalize' => self::emailExecutePauseThenFinalize(
+                $parameters,
+                $barrier,
+                $workerId,
+                $connectionId,
+                $timeout,
+            ),
+            'email_execute_then_finalize_with_sql_failure' => self::emailExecuteThenFinalizeWithSqlFailure($parameters),
             default => throw new RuntimeException('Opération de worker non autorisée.'),
         };
     }
@@ -2523,6 +2538,178 @@ final class WorkerEntryPoint
 
     /**
      * @param  array<string, mixed>  $parameters
+     * @return array{0: string, 1: array<string, mixed>, 2: string|null}
+     */
+    private static function emailExecutePauseThenFinalize(
+        array $parameters,
+        ProcessBarrier $barrier,
+        string $workerId,
+        int $connectionId,
+        int $timeout,
+    ): array {
+        $distributionId = self::uuid($parameters, 'distribution_id');
+        $pauseGate = self::string($parameters, 'pause_gate');
+        $claim = app(NotificationDistributionClaimer::class)->claim($distributionId);
+
+        if (! $claim instanceof NotificationDistributionClaim) {
+            return ['not_claimed', ['distribution_id' => $distributionId], null];
+        }
+
+        try {
+            $payload = app(NotificationPayloadLoader::class)->load($claim);
+            $prepared = app(NotificationChannelExecutor::class)->prepare($payload);
+
+            if (! app(NotificationDistributionExecutionGuard::class)->markExecutionStarted($claim)) {
+                return ['execution_rejected', ['distribution_id' => $distributionId], null];
+            }
+
+            $executionResult = app(NotificationChannelExecutor::class)->execute($claim, $prepared);
+        } catch (Throwable $exception) {
+            return [
+                'execution_failed',
+                [
+                    'distribution_id' => $distributionId,
+                    'error_class' => basename(str_replace('\\', '/', $exception::class)),
+                ],
+                'execution_failed',
+            ];
+        }
+
+        $providerReference = $executionResult->providerReference;
+        $barrier->arriveAndWait(
+            gate: $pauseGate,
+            participant: $workerId,
+            metadata: [
+                'pid' => getmypid(),
+                'connection_id' => $connectionId,
+                'provider_reference_present' => $providerReference !== null,
+            ],
+            timeoutSeconds: $timeout,
+        );
+
+        try {
+            app(NotificationDistributionFinalizer::class)->markSucceeded($claim, $providerReference);
+
+            return [
+                'finalized',
+                [
+                    'distribution_id' => $distributionId,
+                    'attempt_id' => $claim->attemptId,
+                    'provider_reference_present' => $providerReference !== null,
+                ],
+                null,
+            ];
+        } catch (Throwable $exception) {
+            $row = DB::table('notification_distributions')->where('id', $distributionId)->first();
+            $status = is_object($row) ? ($row->status ?? null) : null;
+            $token = is_object($row) ? ($row->claim_token ?? null) : null;
+
+            if ($status !== 'processing' || ! is_string($token) || ! hash_equals($token, $claim->claimToken)) {
+                return ['fenced', ['distribution_id' => $distributionId, 'distribution_status' => $status], null];
+            }
+
+            return [
+                'finalization_failed',
+                [
+                    'distribution_id' => $distributionId,
+                    'error_class' => basename(str_replace('\\', '/', $exception::class)),
+                ],
+                'finalization_failed',
+            ];
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $parameters
+     * @return array{0: string, 1: array<string, mixed>, 2: string|null}
+     */
+    private static function emailExecuteThenFinalizeWithSqlFailure(array $parameters): array
+    {
+        $distributionId = self::uuid($parameters, 'distribution_id');
+        $claim = app(NotificationDistributionClaimer::class)->claim($distributionId);
+
+        if (! $claim instanceof NotificationDistributionClaim) {
+            return ['not_claimed', ['distribution_id' => $distributionId], null];
+        }
+
+        try {
+            $payload = app(NotificationPayloadLoader::class)->load($claim);
+            $prepared = app(NotificationChannelExecutor::class)->prepare($payload);
+
+            if (! app(NotificationDistributionExecutionGuard::class)->markExecutionStarted($claim)) {
+                return ['execution_rejected', ['distribution_id' => $distributionId], null];
+            }
+
+            $executionResult = app(NotificationChannelExecutor::class)->execute($claim, $prepared);
+        } catch (Throwable $exception) {
+            return [
+                'execution_failed',
+                [
+                    'distribution_id' => $distributionId,
+                    'error_class' => basename(str_replace('\\', '/', $exception::class)),
+                ],
+                'execution_failed',
+            ];
+        }
+
+        $providerReference = $executionResult->providerReference;
+        $connectionName = DB::getDefaultConnection();
+        $configurationKey = 'database.connections.'.$connectionName;
+        $originalConfiguration = config($configurationKey);
+
+        if (! is_array($originalConfiguration)) {
+            throw new RuntimeException('Configuration SQL de test indisponible.');
+        }
+
+        config()->set($configurationKey.'.host', '127.0.0.1');
+        config()->set($configurationKey.'.port', '1');
+        DB::purge($connectionName);
+        $finalizationFailed = false;
+
+        try {
+            app(NotificationDistributionFinalizer::class)->markSucceeded($claim, $providerReference);
+        } catch (Throwable) {
+            $finalizationFailed = true;
+        } finally {
+            config()->set($configurationKey, $originalConfiguration);
+            DB::purge($connectionName);
+        }
+
+        if (! $finalizationFailed) {
+            return [
+                'unexpected_success',
+                ['distribution_id' => $distributionId, 'attempt_id' => $claim->attemptId],
+                'failure_injection_ineffective',
+            ];
+        }
+
+        try {
+            $guard = SqlServerGuard::fromEnvironment();
+            $identity = $guard->verifyPdo(DB::connection($connectionName)->getPdo());
+        } catch (Throwable) {
+            return [
+                'connection_not_restored',
+                ['distribution_id' => $distributionId, 'connection_restored' => false],
+                'connection_restore_failed',
+            ];
+        }
+
+        return [
+            'finalization_failed_connection_restored',
+            [
+                'distribution_id' => $distributionId,
+                'attempt_id' => $claim->attemptId,
+                'connection_restored' => true,
+                'engine' => $identity['engine'],
+                'engine_version' => $identity['version'],
+                'provider_reference_present' => $providerReference !== null,
+            ],
+            null,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $parameters
      */
     private static function requestDataForWorker(array $parameters, string $variant): NotificationRequestData
     {
@@ -2634,7 +2821,7 @@ final class WorkerEntryPoint
 
         if (
             ! Str::isUuid($spec['scenario_id'])
-            || preg_match('/^[CD]-[0-9]{2}$/D', $spec['scenario_code']) !== 1
+            || preg_match('/^[CDE]-[0-9]{2}$/D', $spec['scenario_code']) !== 1
             || preg_match('/^[A-Za-z0-9_-]{1,80}$/D', $spec['worker_id']) !== 1
             || preg_match('/^[A-Za-z0-9_-]{1,80}$/D', $spec['boot_gate']) !== 1
             || ! in_array($spec['operation'], [
@@ -2665,6 +2852,8 @@ final class WorkerEntryPoint
                 'lock_holder',
                 'lock_timeout_victim',
                 'rollback_then_reclaim',
+                'email_execute_pause_then_finalize',
+                'email_execute_then_finalize_with_sql_failure',
             ], true)
         ) {
             throw new RuntimeException('Identité ou opération du worker invalide.');
