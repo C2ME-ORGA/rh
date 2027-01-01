@@ -22,6 +22,10 @@ use App\Shared\Notifications\Support\NotificationDistributionClaim;
 use App\Shared\Notifications\Support\NotificationReconciliationDecision;
 use App\Shared\Notifications\Support\NotificationReconciliationException;
 use App\Shared\Notifications\Support\NotificationReconciliationResolution;
+use App\Shared\Storage\Contracts\StorageService;
+use App\Shared\Storage\Data\DocumentIdentifierData;
+use App\Shared\Storage\Data\DocumentUploadData;
+use App\Shared\Storage\Data\ReplaceDocumentData;
 use DateTimeImmutable;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Contracts\Console\Kernel as ConsoleKernel;
@@ -315,6 +319,7 @@ final class WorkerEntryPoint
                 $timeout,
             ),
             'email_execute_then_finalize_with_sql_failure' => self::emailExecuteThenFinalizeWithSqlFailure($parameters),
+            'storage_replace' => self::storageReplace($parameters),
             default => throw new RuntimeException('Opération de worker non autorisée.'),
         };
     }
@@ -2854,6 +2859,7 @@ final class WorkerEntryPoint
                 'rollback_then_reclaim',
                 'email_execute_pause_then_finalize',
                 'email_execute_then_finalize_with_sql_failure',
+                'storage_replace',
             ], true)
         ) {
             throw new RuntimeException('Identité ou opération du worker invalide.');
@@ -2894,6 +2900,44 @@ final class WorkerEntryPoint
         $spec['engine_version'] = $version;
 
         return $spec;
+    }
+
+    /**
+     * @param  array<string, mixed>  $parameters
+     * @return array{0: string, 1: array<string, mixed>, 2: string|null}
+     */
+    private static function storageReplace(array $parameters): array
+    {
+        $documentId = self::uuid($parameters, 'document_id');
+        $contents = self::string($parameters, 'contents');
+        $fileName = self::string($parameters, 'file_name');
+        $mimeType = self::string($parameters, 'mime_type');
+        $storageRoot = self::string($parameters, 'storage_root');
+
+        config()->set([
+            'filesystems.disks.local.driver' => 'local',
+            'filesystems.disks.local.root' => $storageRoot,
+            'filesystems.disks.local.throw' => false,
+            'filesystems.disks.local.report' => false,
+            'storage.documents.max_file_size_bytes' => 10 * 1024 * 1024,
+        ]);
+        app('filesystem')->forgetDisk('local');
+
+        $metadata = app(StorageService::class)->replace(new ReplaceDocumentData(
+            new DocumentIdentifierData($documentId),
+            new DocumentUploadData($fileName, $mimeType, $contents),
+        ));
+
+        return [
+            'replaced',
+            [
+                'document_id' => $metadata->documentId,
+                'version_id' => $metadata->currentVersion->versionId,
+                'version_number' => $metadata->currentVersion->versionNumber,
+                'version_count' => $metadata->versionCount,
+            ],
+            null,
+        ];
     }
 
     /**
