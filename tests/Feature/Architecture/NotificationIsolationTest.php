@@ -2,11 +2,11 @@
 
 namespace Tests\Feature\Architecture;
 
-use App\Shared\Notifications\Channels\NotificationMessage;
 use App\Shared\Notifications\Contracts\NotificationDispatcher;
 use App\Shared\Notifications\Data\NotificationRequestData;
 use App\Shared\Notifications\Data\NotificationRequestResultData;
 use App\Shared\Notifications\Enums\NotificationChannel;
+use App\Shared\Notifications\Jobs\SendNotificationDistribution;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
 use ReflectionClass;
@@ -252,9 +252,9 @@ class NotificationIsolationTest extends TestCase
         }
     }
 
-    public function test_laravel_notification_implementation_is_queued_after_commit(): void
+    public function test_technical_distribution_job_is_queued_after_commit(): void
     {
-        $reflection = new ReflectionClass(NotificationMessage::class);
+        $reflection = new ReflectionClass(SendNotificationDistribution::class);
 
         $this->assertContains(
             ShouldQueue::class,
