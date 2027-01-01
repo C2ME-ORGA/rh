@@ -3,7 +3,6 @@
 namespace Tests\Integration;
 
 use Illuminate\Support\Facades\DB;
-use PDO;
 use RuntimeException;
 use Tests\Support\SqlIntegration\SqlServerGuard;
 use Tests\Support\SqlIntegration\SqlTestDatabaseResetter;
@@ -70,12 +69,20 @@ abstract class SqlIntegrationTestCase extends TestCase
 
     protected function freshDatabase(): void
     {
+        $connection = DB::connection();
+
         $this->sqlDatabaseResetter->reset(
-            DB::connection()->getPdo(),
-            function (): void {
-                $this->artisan('migrate:fresh', ['--force' => true])->assertSuccessful();
+            $connection,
+            function () use ($connection): void {
+                $arguments = ['--force' => true];
+                $name = $connection->getName();
+
+                if (is_string($name) && $name !== '') {
+                    $arguments['--database'] = $name;
+                }
+
+                $this->artisan('migrate:fresh', $arguments)->assertSuccessful();
             },
-            static fn (): PDO => DB::connection()->getPdo(),
         );
     }
 }

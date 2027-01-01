@@ -4,6 +4,7 @@ namespace Tests\Support\Process;
 
 use JsonException;
 use RuntimeException;
+use Symfony\Component\Process\Process;
 use Throwable;
 
 final class ProtectedProcessInput
@@ -11,6 +12,8 @@ final class ProtectedProcessInput
     private const string TEMP_ROOT = 'rc246-protected-process-input';
 
     private const int MAX_PAYLOAD_BYTES = 65536;
+
+    private const int ORPHAN_GRACE_SECONDS = 900;
 
     private ?string $path;
 
@@ -32,7 +35,14 @@ final class ProtectedProcessInput
 
         try {
             $root = self::rootDirectory();
-            $directory = $root.DIRECTORY_SEPARATOR.bin2hex(random_bytes(16));
+            self::cleanupOrphansIn($root);
+            $pid = getmypid();
+
+            if (! is_int($pid) || $pid < 1) {
+                throw new RuntimeException('Identifiant de processus local indisponible.');
+            }
+
+            $directory = $root.DIRECTORY_SEPARATOR.$pid.'-'.bin2hex(random_bytes(16));
             $path = $directory.DIRECTORY_SEPARATOR.'payload.json';
 
             $encoded = json_encode(
@@ -48,7 +58,11 @@ final class ProtectedProcessInput
                 throw new RuntimeException('Répertoire temporaire protégé impossible à créer.');
             }
 
-            @chmod($directory, 0700);
+            if (DIRECTORY_SEPARATOR === '\\') {
+                WindowsFileAcl::restrict($directory, true);
+            } else {
+                @chmod($directory, 0700);
+            }
 
             $handle = @fopen($path, 'xb');
 
@@ -57,15 +71,20 @@ final class ProtectedProcessInput
             }
 
             try {
+                if (DIRECTORY_SEPARATOR === '\\') {
+                    WindowsFileAcl::restrict($path, false);
+                    self::assertSafeLocation($directory, $path);
+                } else {
+                    @chmod($path, 0600);
+                    self::assertProtectedPermissions($directory, $path);
+                }
+
                 if (fwrite($handle, $encoded) !== strlen($encoded) || ! fflush($handle)) {
                     throw new RuntimeException('Écriture du fichier temporaire protégé incomplète.');
                 }
             } finally {
                 fclose($handle);
             }
-
-            @chmod($path, 0600);
-            self::assertProtectedPermissions($directory, $path);
 
             $instance = new self($directory, $path);
 
@@ -129,7 +148,10 @@ final class ProtectedProcessInput
             throw new RuntimeException('Taille du canal temporaire protégé invalide.');
         }
 
-        if (DIRECTORY_SEPARATOR !== '\\') {
+        if (DIRECTORY_SEPARATOR === '\\') {
+            WindowsFileAcl::assertRestricted($directory, true);
+            WindowsFileAcl::assertRestricted($resolved, false);
+        } else {
             $filePermissions = @fileperms($resolved);
             $directoryPermissions = @fileperms($directory);
 
@@ -189,6 +211,134 @@ final class ProtectedProcessInput
         $this->cleanup();
     }
 
+    public static function cleanupOrphans(): int
+    {
+        $root = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR)
+            .DIRECTORY_SEPARATOR
+            .self::TEMP_ROOT;
+
+        if (is_link($root) || ! is_dir($root)) {
+            return 0;
+        }
+
+        $resolved = realpath($root);
+
+        if (! is_string($resolved)) {
+            return 0;
+        }
+
+        return self::cleanupOrphansIn($resolved);
+    }
+
+    private static function cleanupOrphansIn(string $root): int
+    {
+        $entries = @scandir($root);
+
+        if (! is_array($entries)) {
+            return 0;
+        }
+
+        $cleaned = 0;
+
+        foreach ($entries as $entry) {
+            if (preg_match('/^([1-9][0-9]*)-[0-9a-f]{32}$/D', $entry, $matches) !== 1) {
+                continue;
+            }
+
+            $pid = (int) $matches[1];
+
+            if ($pid === getmypid() || self::processIsAlive($pid)) {
+                continue;
+            }
+
+            $directory = $root.DIRECTORY_SEPARATOR.$entry;
+
+            if (is_link($directory)) {
+                continue;
+            }
+
+            $resolvedDirectory = realpath($directory);
+
+            if (
+                ! is_string($resolvedDirectory)
+                || ! is_dir($resolvedDirectory)
+                || ! str_starts_with(
+                    strtolower($resolvedDirectory),
+                    strtolower($root.DIRECTORY_SEPARATOR),
+                )
+            ) {
+                continue;
+            }
+
+            $payload = $resolvedDirectory.DIRECTORY_SEPARATOR.'payload.json';
+            $directoryMtime = @filemtime($resolvedDirectory);
+            $payloadMtime = is_file($payload) && ! is_link($payload) ? @filemtime($payload) : false;
+
+            if (! is_int($directoryMtime) || ! is_int($payloadMtime)) {
+                continue;
+            }
+
+            if (max($directoryMtime, $payloadMtime) > time() - self::ORPHAN_GRACE_SECONDS) {
+                continue;
+            }
+
+            if (is_file($payload) && ! is_link($payload)) {
+                @unlink($payload);
+            }
+
+            if (@rmdir($resolvedDirectory)) {
+                $cleaned++;
+            }
+        }
+
+        return $cleaned;
+    }
+
+    private static function processIsAlive(int $pid): bool
+    {
+        if ($pid === getmypid()) {
+            return true;
+        }
+
+        if (function_exists('posix_kill')) {
+            if (@posix_kill($pid, 0)) {
+                return true;
+            }
+
+            return function_exists('posix_get_last_error') && posix_get_last_error() === 1;
+        }
+
+        if (DIRECTORY_SEPARATOR === '\\') {
+            try {
+                $process = new Process(
+                    ['tasklist.exe', '/FI', 'PID eq '.$pid, '/NH', '/FO', 'CSV'],
+                    null,
+                    null,
+                    null,
+                    10,
+                );
+                $process->run();
+
+                if (! $process->isSuccessful()) {
+                    return true;
+                }
+
+                return preg_match(
+                    '/^"[^"]*","'.preg_quote((string) $pid, '/').'"/m',
+                    trim($process->getOutput()),
+                ) === 1;
+            } catch (Throwable) {
+                return true;
+            }
+        }
+
+        if (is_dir('/proc')) {
+            return is_dir('/proc/'.$pid);
+        }
+
+        return true;
+    }
+
     private static function rootDirectory(): string
     {
         $root = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR)
@@ -203,7 +353,12 @@ final class ProtectedProcessInput
             throw new RuntimeException('Répertoire temporaire protégé impossible à créer.');
         }
 
-        @chmod($root, 0700);
+        if (DIRECTORY_SEPARATOR === '\\') {
+            WindowsFileAcl::restrict($root, true);
+        } else {
+            @chmod($root, 0700);
+        }
+
         $resolved = realpath($root);
 
         if (! is_string($resolved)) {
@@ -214,6 +369,37 @@ final class ProtectedProcessInput
     }
 
     private static function assertProtectedPermissions(string $directory, string $path): void
+    {
+        self::assertSafeLocation($directory, $path);
+
+        $resolvedDirectory = realpath($directory);
+        $resolvedPath = realpath($path);
+
+        if (! is_string($resolvedDirectory) || ! is_string($resolvedPath)) {
+            throw new RuntimeException('Canal temporaire protégé incohérent.');
+        }
+
+        if (DIRECTORY_SEPARATOR === '\\') {
+            WindowsFileAcl::assertRestricted($resolvedDirectory, true);
+            WindowsFileAcl::assertRestricted($resolvedPath, false);
+
+            return;
+        }
+
+        $filePermissions = @fileperms($resolvedPath);
+        $directoryPermissions = @fileperms($resolvedDirectory);
+
+        if (
+            $filePermissions === false
+            || ($filePermissions & 0777) !== 0600
+            || $directoryPermissions === false
+            || ($directoryPermissions & 0777) !== 0700
+        ) {
+            throw new RuntimeException('Permissions du canal temporaire protégé insuffisantes.');
+        }
+    }
+
+    private static function assertSafeLocation(string $directory, string $path): void
     {
         $resolvedDirectory = realpath($directory);
         $resolvedPath = realpath($path);
@@ -236,20 +422,6 @@ final class ProtectedProcessInput
             )
         ) {
             throw new RuntimeException('Canal temporaire protégé dans un emplacement interdit.');
-        }
-
-        if (DIRECTORY_SEPARATOR !== '\\') {
-            $filePermissions = @fileperms($resolvedPath);
-            $directoryPermissions = @fileperms($resolvedDirectory);
-
-            if (
-                $filePermissions === false
-                || ($filePermissions & 0777) !== 0600
-                || $directoryPermissions === false
-                || ($directoryPermissions & 0777) !== 0700
-            ) {
-                throw new RuntimeException('Permissions du canal temporaire protégé insuffisantes.');
-            }
         }
     }
 }

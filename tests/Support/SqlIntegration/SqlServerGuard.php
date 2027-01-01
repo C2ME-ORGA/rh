@@ -2,6 +2,7 @@
 
 namespace Tests\Support\SqlIntegration;
 
+use Closure;
 use InvalidArgumentException;
 use PDO;
 use PDOException;
@@ -24,6 +25,7 @@ final class SqlServerGuard
         private readonly string $expectedEngine,
         private readonly string $expectedVersion,
         private readonly ?string $authorizationToken = null,
+        private readonly ?Closure $connectionFactory = null,
     ) {
         if ((self::SUPPORTED_TARGETS[$expectedEngine] ?? null) !== $expectedVersion) {
             throw new InvalidArgumentException(sprintf(
@@ -166,11 +168,52 @@ final class SqlServerGuard
     }
 
     /**
+     * Revalide l'autorisation sur une connexion déjà vérifiée et refuse tout
+     * changement d'instance depuis l'empreinte attendue.
+     *
      * @return array{engine: string, version: string, database: string, raw_version: string, server_fingerprint: string}
      */
-    public function restoreAuthorizationAfterReset(PDO $pdo): array
+    public function verifySameAuthorizedInstance(PDO $pdo, string $expectedFingerprint): array
+    {
+        $identity = $this->verifyPdo($pdo);
+        $this->assertFingerprintMatches($expectedFingerprint, $identity);
+
+        return $identity;
+    }
+
+    /**
+     * Reconnexion utilisée pendant migrate:fresh : la nouvelle connexion doit
+     * désigner exactement la même instance que l'instance initialement autorisée.
+     */
+    public function reconnectVerifiedInstance(string $expectedFingerprint): PDO
+    {
+        $expectedFingerprint = self::assertExpectedFingerprintFormat($expectedFingerprint);
+        $factory = $this->connectionFactory ?? static fn (): PDO => self::connectFromEnvironment();
+
+        try {
+            $pdo = $factory();
+        } catch (Throwable $exception) {
+            throw new RuntimeException('Reconnexion SQL de test impossible ou non vérifiable.', 0, $exception);
+        }
+
+        if (! $pdo instanceof PDO) {
+            throw new RuntimeException('Reconnexion SQL de test impossible ou non vérifiable.');
+        }
+
+        $identity = $this->inspectPdo($pdo);
+        $this->assertFingerprintMatches($expectedFingerprint, $identity);
+        SqlTestAuthorization::assertValidToken($this->authorizationToken);
+
+        return $pdo;
+    }
+
+    /**
+     * @return array{engine: string, version: string, database: string, raw_version: string, server_fingerprint: string}
+     */
+    public function restoreAuthorizationAfterReset(PDO $pdo, string $expectedFingerprint): array
     {
         $identity = $this->inspectPdo($pdo);
+        $this->assertFingerprintMatches($expectedFingerprint, $identity);
         $token = SqlTestAuthorization::assertValidToken($this->authorizationToken);
         SqlTestAuthorization::recordAuthorization($pdo, $token, $identity);
 
@@ -321,6 +364,30 @@ final class SqlServerGuard
         } catch (Throwable) {
             throw new RuntimeException('Identité du serveur SQL impossible à vérifier.');
         }
+    }
+
+    /**
+     * @param  array{engine: string, version: string, database: string, raw_version: string, server_fingerprint: string}  $identity
+     */
+    private function assertFingerprintMatches(string $expectedFingerprint, array $identity): void
+    {
+        $expected = self::assertExpectedFingerprintFormat($expectedFingerprint);
+        $actual = $identity['server_fingerprint'] ?? null;
+
+        if (! is_string($actual) || ! hash_equals($expected, $actual)) {
+            throw new RuntimeException(
+                'Instance SQL de test modifiée : l’identité du serveur ne correspond plus à l’instance autorisée.',
+            );
+        }
+    }
+
+    private static function assertExpectedFingerprintFormat(string $expectedFingerprint): string
+    {
+        if (preg_match('/^[0-9a-f]{64}$/D', $expectedFingerprint) !== 1) {
+            throw new RuntimeException('Empreinte SQL attendue absente ou invalide.');
+        }
+
+        return $expectedFingerprint;
     }
 
     /**

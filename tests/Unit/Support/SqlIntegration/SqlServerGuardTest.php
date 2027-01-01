@@ -2,6 +2,7 @@
 
 namespace Tests\Unit\Support\SqlIntegration;
 
+use Illuminate\Database\MySqlConnection;
 use PDO;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -154,16 +155,16 @@ final class SqlServerGuardTest extends TestCase
     {
         $guard = new SqlServerGuard('mysql', '8.4', self::TOKEN);
         $pdo = $this->pdo();
+        $connection = $this->connection($pdo);
         $resetter = new SqlTestDatabaseResetter($guard);
         $resetCalled = false;
 
         try {
             $resetter->reset(
-                $pdo,
+                $connection,
                 function () use (&$resetCalled): void {
                     $resetCalled = true;
                 },
-                static fn (): PDO => $pdo,
             );
             $this->fail('La remise à zéro doit être refusée sans autorisation.');
         } catch (RuntimeException $exception) {
@@ -179,15 +180,16 @@ final class SqlServerGuardTest extends TestCase
         $guard = new SqlServerGuard('mysql', '8.4', self::TOKEN);
         $identity = $guard->inspectPdo($this->pdo());
         $pdo = $this->pdo(markerRow: $this->marker(self::TOKEN, $identity));
+        $connection = $this->connection($pdo);
         $resetter = new SqlTestDatabaseResetter($guard);
         $resetCalled = false;
 
         $resetter->reset(
-            $pdo,
-            function () use (&$resetCalled): void {
+            $connection,
+            function () use (&$resetCalled, $connection, $pdo): void {
                 $resetCalled = true;
+                $this->assertSame($pdo, $connection->getPdo());
             },
-            static fn (): PDO => $pdo,
         );
 
         $this->assertTrue($resetCalled);
@@ -203,15 +205,15 @@ final class SqlServerGuardTest extends TestCase
         $guard = new SqlServerGuard('mysql', '8.4', self::TOKEN);
         $identity = $guard->inspectPdo($this->pdo());
         $pdo = $this->pdo(markerRow: $this->marker(self::TOKEN, $identity));
+        $connection = $this->connection($pdo);
         $resetter = new SqlTestDatabaseResetter($guard);
 
         try {
             $resetter->reset(
-                $pdo,
+                $connection,
                 static function (): void {
                     throw new RuntimeException('Échec de migration simulé.');
                 },
-                static fn (): PDO => $pdo,
             );
             $this->fail('L’erreur de migration doit être propagée.');
         } catch (RuntimeException $exception) {
@@ -219,6 +221,178 @@ final class SqlServerGuardTest extends TestCase
         }
 
         $this->assertSame([], $pdo->executed);
+    }
+
+    public function test_reconnect_requires_the_same_server_instance(): void
+    {
+        $guard = new SqlServerGuard('mysql', '8.4', self::TOKEN);
+        $identity = $guard->inspectPdo($this->pdo());
+
+        $sameInstancePdo = $this->pdo();
+        $sameInstanceGuard = new SqlServerGuard(
+            'mysql',
+            '8.4',
+            self::TOKEN,
+            static fn (): FakeAuthorizationPdo => $sameInstancePdo,
+        );
+
+        $this->assertSame(
+            $sameInstancePdo,
+            $sameInstanceGuard->reconnectVerifiedInstance($identity['server_fingerprint']),
+        );
+
+        $otherInstanceGuard = new SqlServerGuard(
+            'mysql',
+            '8.4',
+            self::TOKEN,
+            fn (): FakeAuthorizationPdo => $this->pdo(
+                serverIdentity: '22222222-2222-4222-8222-222222222222',
+            ),
+        );
+
+        try {
+            $otherInstanceGuard->reconnectVerifiedInstance($identity['server_fingerprint']);
+            $this->fail('Une reconnexion vers une autre instance doit être refusée.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('Instance SQL de test modifiée', $exception->getMessage());
+        }
+    }
+
+    public function test_reset_refuses_reconnection_to_another_instance_before_destructive_operation(): void
+    {
+        $identity = (new SqlServerGuard('mysql', '8.4', self::TOKEN))->inspectPdo($this->pdo());
+        $pdo = $this->pdo(markerRow: $this->marker(self::TOKEN, $identity));
+        $otherInstancePdo = $this->pdo(
+            serverIdentity: '22222222-2222-4222-8222-222222222222',
+        );
+        $guard = new SqlServerGuard(
+            'mysql',
+            '8.4',
+            self::TOKEN,
+            static fn (): FakeAuthorizationPdo => $otherInstancePdo,
+        );
+        $connection = $this->connection($pdo);
+        $resetter = new SqlTestDatabaseResetter($guard);
+        $afterReconnect = false;
+
+        try {
+            $resetter->reset(
+                $connection,
+                function () use ($connection, &$afterReconnect): void {
+                    $connection->disconnect();
+                    $connection->reconnect();
+                    $afterReconnect = true;
+                },
+            );
+            $this->fail('Le changement d’instance pendant la migration doit être refusé.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('Instance SQL de test modifiée', $exception->getMessage());
+        }
+
+        $this->assertFalse($afterReconnect);
+        $this->assertSame([], $pdo->executed);
+        $this->assertSame([], $otherInstancePdo->executed);
+    }
+
+    public function test_reset_refuses_connection_swapped_before_destructive_operation(): void
+    {
+        $identity = (new SqlServerGuard('mysql', '8.4', self::TOKEN))->inspectPdo($this->pdo());
+        $pdo = $this->pdo(markerRow: $this->marker(self::TOKEN, $identity));
+        $otherInstancePdo = $this->pdo(
+            serverIdentity: '22222222-2222-4222-8222-222222222222',
+            markerRow: $this->marker(self::TOKEN, $identity, [
+                'server_fingerprint' => hash('sha256', 'other'),
+            ]),
+        );
+        $connection = new class($pdo, 'rh_c2me_test', '', ['name' => 'mysql', 'driver' => 'mysql']) extends MySqlConnection
+        {
+            public ?PDO $nextPdo = null;
+
+            private int $calls = 0;
+
+            public function getPdo()
+            {
+                $this->calls++;
+
+                if ($this->calls >= 2 && $this->nextPdo instanceof PDO) {
+                    return $this->nextPdo;
+                }
+
+                return parent::getPdo();
+            }
+        };
+        $connection->nextPdo = $otherInstancePdo;
+        $guard = new SqlServerGuard('mysql', '8.4', self::TOKEN);
+        $resetter = new SqlTestDatabaseResetter($guard);
+        $resetCalled = false;
+
+        try {
+            $resetter->reset(
+                $connection,
+                function () use (&$resetCalled): void {
+                    $resetCalled = true;
+                },
+            );
+            $this->fail('Un changement de connexion avant la remise à zéro doit être refusé.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('Connexion SQL modifiée', $exception->getMessage());
+        }
+
+        $this->assertFalse($resetCalled);
+        $this->assertSame([], $pdo->executed);
+        $this->assertSame([], $otherInstancePdo->executed);
+    }
+
+    public function test_reset_allows_reconnection_to_same_instance_and_restores_marker(): void
+    {
+        $guard = new SqlServerGuard('mysql', '8.4', self::TOKEN);
+        $identity = $guard->inspectPdo($this->pdo());
+        $initialPdo = $this->pdo(markerRow: $this->marker(self::TOKEN, $identity));
+        $reconnectedPdo = $this->pdo();
+        $guarded = new SqlServerGuard(
+            'mysql',
+            '8.4',
+            self::TOKEN,
+            static fn (): FakeAuthorizationPdo => $reconnectedPdo,
+        );
+        $connection = $this->connection($initialPdo);
+        $resetter = new SqlTestDatabaseResetter($guarded);
+        $resetCalled = false;
+
+        $resetter->reset(
+            $connection,
+            function () use ($connection, &$resetCalled, $reconnectedPdo): void {
+                $resetCalled = true;
+                $connection->disconnect();
+                $connection->reconnect();
+                $this->assertSame($reconnectedPdo, $connection->getPdo());
+            },
+        );
+
+        $this->assertTrue($resetCalled);
+        $this->assertCount(2, $reconnectedPdo->executed);
+        $this->assertStringContainsString(SqlTestAuthorization::tokenHash(self::TOKEN), $reconnectedPdo->executed[1]);
+        $this->assertStringContainsString($identity['server_fingerprint'], $reconnectedPdo->executed[1]);
+        $this->assertStringNotContainsString(self::TOKEN, implode("\n", $reconnectedPdo->executed));
+        $this->assertSame([], $initialPdo->executed);
+    }
+
+    public function test_restore_authorization_after_reset_refuses_a_changed_instance(): void
+    {
+        $guard = new SqlServerGuard('mysql', '8.4', self::TOKEN);
+        $identity = $guard->inspectPdo($this->pdo());
+        $otherInstancePdo = $this->pdo(
+            serverIdentity: '22222222-2222-4222-8222-222222222222',
+        );
+
+        try {
+            $guard->restoreAuthorizationAfterReset($otherInstancePdo, $identity['server_fingerprint']);
+            $this->fail('Le marqueur ne doit pas être écrit sur une autre instance.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('Instance SQL de test modifiée', $exception->getMessage());
+        }
+
+        $this->assertSame([], $otherInstancePdo->executed);
     }
 
     public function test_explicit_authorization_command_writes_a_server_bound_marker(): void
@@ -309,6 +483,16 @@ final class SqlServerGuardTest extends TestCase
                 }
             }
         }
+    }
+
+    private function connection(PDO $pdo): MySqlConnection
+    {
+        return new MySqlConnection(
+            $pdo,
+            'rh_c2me_test',
+            '',
+            ['name' => 'mysql', 'driver' => 'mysql'],
+        );
     }
 
     private function marker(string $token, array $identity, array $overrides = []): array
