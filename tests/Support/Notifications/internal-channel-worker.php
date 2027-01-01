@@ -12,24 +12,37 @@ use App\Shared\Notifications\Support\NotificationTransportTrace;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Foundation\Application;
 use Illuminate\Support\Facades\DB;
+use Tests\Support\Process\ProtectedProcessInput;
 
-$encodedConfig = $argv[1] ?? '';
-$encodedMessage = $argv[2] ?? '';
-$config = json_decode(base64_decode($encodedConfig, true) ?: '', true, 512, JSON_THROW_ON_ERROR);
-$messageConfig = json_decode(base64_decode($encodedMessage, true) ?: '', true, 512, JSON_THROW_ON_ERROR);
+$payloadPath = $argv[1] ?? '';
 $basePath = dirname(__DIR__, 3);
+
+require $basePath.'/vendor/autoload.php';
+
+try {
+    $payload = ProtectedProcessInput::readAndConsume((string) $payloadPath);
+    $config = is_array($payload['config'] ?? null) ? $payload['config'] : [];
+    $messageConfig = is_array($payload['message'] ?? null) ? $payload['message'] : [];
+
+    if ($config === [] || $messageConfig === []) {
+        throw new RuntimeException('Charge utile du worker du canal interne incomplète.');
+    }
+} catch (Throwable) {
+    fwrite(STDERR, "Invalid protected payload.\n");
+    exit(1);
+}
 
 $env = [
     'APP_ENV' => 'testing',
-    'APP_KEY' => (string) $config['app_key'],
+    'APP_KEY' => (string) ($config['app_key'] ?? ''),
     'APP_DEBUG' => 'false',
     'APP_TIMEZONE' => 'Europe/Paris',
-    'DB_CONNECTION' => (string) $config['driver'],
-    'DB_HOST' => (string) $config['host'],
-    'DB_PORT' => (string) $config['port'],
-    'DB_DATABASE' => (string) $config['database'],
-    'DB_USERNAME' => (string) $config['username'],
-    'DB_PASSWORD' => (string) $config['password'],
+    'DB_CONNECTION' => (string) ($config['driver'] ?? ''),
+    'DB_HOST' => (string) ($config['host'] ?? ''),
+    'DB_PORT' => (string) ($config['port'] ?? ''),
+    'DB_DATABASE' => (string) ($config['database'] ?? ''),
+    'DB_USERNAME' => (string) ($config['username'] ?? ''),
+    'DB_PASSWORD' => (string) ($config['password'] ?? ''),
     'DB_URL' => '',
     'CACHE_STORE' => 'array',
     'SESSION_DRIVER' => 'array',
@@ -43,17 +56,15 @@ foreach ($env as $key => $value) {
     $_SERVER[$key] = $value;
 }
 
-require $basePath.'/vendor/autoload.php';
-
 /** @var Application $app */
 $app = require $basePath.'/bootstrap/app.php';
 $app->make(Kernel::class)->bootstrap();
 
 $connectionId = (int) DB::selectOne('SELECT CONNECTION_ID() AS connection_id')->connection_id;
-$recipientId = (int) $messageConfig['recipient_id'];
-$distributionId = (string) $messageConfig['distribution_id'];
-$title = (string) $messageConfig['title'];
-$body = (string) $messageConfig['body'];
+$recipientId = (int) ($messageConfig['recipient_id'] ?? 0);
+$distributionId = (string) ($messageConfig['distribution_id'] ?? '');
+$title = (string) ($messageConfig['title'] ?? '');
+$body = (string) ($messageConfig['body'] ?? '');
 
 echo 'CONNECTION='.$connectionId."\n";
 

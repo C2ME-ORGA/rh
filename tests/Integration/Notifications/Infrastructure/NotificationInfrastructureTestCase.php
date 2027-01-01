@@ -81,6 +81,7 @@ abstract class NotificationInfrastructureTestCase extends SqlNotificationTestCas
             );
         }
 
+        $this->redisControl->assertIsolatedTestInstance();
         $this->redisControl->flushDatabases();
         $this->redisVersion = $this->redisControl->version();
         $this->mailpit = MailpitClient::fromEnvironment();
@@ -266,6 +267,7 @@ abstract class NotificationInfrastructureTestCase extends SqlNotificationTestCas
 
     protected function clearRedisQueue(): void
     {
+        $this->redisControl?->assertIsolatedTestInstance();
         Queue::connection('redis')->clear($this->queueName());
     }
 

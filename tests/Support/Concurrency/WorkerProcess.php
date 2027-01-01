@@ -41,6 +41,7 @@ final class WorkerProcess
                 'DB_URL' => '',
                 'SQL_INTEGRATION_ENGINE' => self::environmentValue('SQL_INTEGRATION_ENGINE') ?? '',
                 'SQL_INTEGRATION_VERSION' => self::environmentValue('SQL_INTEGRATION_VERSION') ?? '',
+                'SQL_INTEGRATION_AUTHORIZATION_TOKEN' => self::environmentValue('SQL_INTEGRATION_AUTHORIZATION_TOKEN') ?? '',
                 'QUEUE_CONNECTION' => 'sync',
                 'CACHE_STORE' => 'array',
                 'SESSION_DRIVER' => 'array',

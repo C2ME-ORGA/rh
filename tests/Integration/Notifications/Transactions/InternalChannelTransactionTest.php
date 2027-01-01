@@ -21,6 +21,7 @@ use Illuminate\Support\Str;
 use PDO;
 use PDOException;
 use RuntimeException;
+use Tests\Support\Process\ProtectedProcessInput;
 
 final class InternalChannelTransactionTest extends TransactionTestCase
 {
@@ -237,13 +238,14 @@ final class InternalChannelTransactionTest extends TransactionTestCase
         DB::statement('CREATE TABLE rc246_channel_deadlock_weights (id INT PRIMARY KEY) ENGINE=InnoDB');
 
         $config = DB::connection()->getConfig();
-        $encodedConfig = base64_encode(json_encode([
+        $protectedPayload = ProtectedProcessInput::create([
             'host' => (string) $config['host'],
             'port' => (string) $config['port'],
             'database' => (string) $config['database'],
             'username' => (string) $config['username'],
             'password' => (string) $config['password'],
-        ], JSON_THROW_ON_ERROR));
+        ]);
+        $payloadPath = $protectedPayload->path();
         $script = base_path('tests/Support/Notifications/internal-channel-deadlock-blocker.php');
         $process = null;
         $pipes = [];
@@ -258,7 +260,7 @@ final class InternalChannelTransactionTest extends TransactionTestCase
                     $attemptId,
                     $recipient,
                     $message,
-                    $encodedConfig,
+                    $payloadPath,
                     $script,
                     &$process,
                     &$pipes,
@@ -281,7 +283,7 @@ final class InternalChannelTransactionTest extends TransactionTestCase
                         2 => ['pipe', 'w'],
                     ];
                     $process = proc_open(
-                        [PHP_BINARY, $script, $encodedConfig, $distributionId, $attemptId, 'rc246_channel_deadlock_weights'],
+                        [PHP_BINARY, $script, $payloadPath, $distributionId, $attemptId, 'rc246_channel_deadlock_weights'],
                         $descriptors,
                         $pipes,
                         base_path(),
@@ -318,6 +320,8 @@ final class InternalChannelTransactionTest extends TransactionTestCase
             if (is_resource($process)) {
                 proc_close($process);
             }
+
+            $protectedPayload->cleanup();
         }
 
         $this->assertInstanceOf(DeadlockException::class, $caught);
@@ -350,21 +354,24 @@ final class InternalChannelTransactionTest extends TransactionTestCase
         $lock->fetch();
 
         $config = DB::connection()->getConfig();
-        $encodedConfig = base64_encode(json_encode([
-            'app_key' => (string) config('app.key'),
-            'driver' => DB::connection()->getDriverName(),
-            'host' => (string) $config['host'],
-            'port' => (string) $config['port'],
-            'database' => (string) $config['database'],
-            'username' => (string) $config['username'],
-            'password' => (string) $config['password'],
-        ], JSON_THROW_ON_ERROR));
-        $encodedMessage = base64_encode(json_encode([
-            'recipient_id' => (int) $recipient->getKey(),
-            'distribution_id' => $distributionId,
-            'title' => 'Titre canal interne',
-            'body' => 'Corps canal interne',
-        ], JSON_THROW_ON_ERROR));
+        $protectedPayload = ProtectedProcessInput::create([
+            'config' => [
+                'app_key' => (string) config('app.key'),
+                'driver' => DB::connection()->getDriverName(),
+                'host' => (string) $config['host'],
+                'port' => (string) $config['port'],
+                'database' => (string) $config['database'],
+                'username' => (string) $config['username'],
+                'password' => (string) $config['password'],
+            ],
+            'message' => [
+                'recipient_id' => (int) $recipient->getKey(),
+                'distribution_id' => $distributionId,
+                'title' => 'Titre canal interne',
+                'body' => 'Corps canal interne',
+            ],
+        ]);
+        $payloadPath = $protectedPayload->path();
         $script = base_path('tests/Support/Notifications/internal-channel-worker.php');
         $process = null;
         $pipes = [];
@@ -379,7 +386,7 @@ final class InternalChannelTransactionTest extends TransactionTestCase
                 2 => ['pipe', 'w'],
             ];
             $process = proc_open(
-                [PHP_BINARY, $script, $encodedConfig, $encodedMessage],
+                [PHP_BINARY, $script, $payloadPath],
                 $descriptors,
                 $pipes,
                 base_path(),
@@ -419,6 +426,8 @@ final class InternalChannelTransactionTest extends TransactionTestCase
             if (is_resource($process)) {
                 proc_close($process);
             }
+
+            $protectedPayload->cleanup();
 
             if ($blocker->inTransaction()) {
                 $blocker->rollBack();

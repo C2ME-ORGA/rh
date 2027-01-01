@@ -42,13 +42,16 @@ Ces identifiants sont des identifiants de test locaux/CI sans valeur secrète r�
 - MySQL attendu : branche **8.4** (version mineure `8.4` vérifiée par le garde-fou). Versions observées pendant les validations locales : **8.4.11-0ubuntu0.26.04.1** (conteneur MySQL de test existant) et **8.4.13** (conteneur temporaire isolé `rc246-mysql84-e-validation`).
 - MariaDB attendu : branche **11.4** (version mineure `11.4` vérifiée par le garde-fou). Version observée pendant la validation isolée de cette étape : **11.4.14-MariaDB-ubu2404**.
 - Les configurations forcent `DB_CONNECTION=mysql` ou `DB_CONNECTION=mariadb`, `DB_DATABASE=rh_c2me_test`, `DB_URL` vide, ainsi que `SQL_INTEGRATION_ENGINE` et `SQL_INTEGRATION_VERSION`.
-- Avant toute migration, `Tests\Integration\SqlIntegrationTestCase` et le script de préflight `tests/Support/SqlIntegration/preflight.php` échouent clairement si :
+- Avant toute migration, `Tests\Integration\SqlIntegrationTestCase`, `SqlTestDatabaseResetter` et le script de préflight `tests/Support/SqlIntegration/preflight.php` échouent clairement si :
   - l’extension `pdo_mysql` ou le driver PDO `mysql` est absent ;
   - la connexion est impossible ou la base est indisponible ;
   - la connexion configurée n’est pas celle attendue ;
   - la base réelle n’est pas `rh_c2me_test` ;
   - le moteur réel détecté par `SELECT VERSION()` n’est pas celui attendu (MySQL vs MariaDB) ;
-  - la version majeure.mineure réelle ne correspond pas à `8.4` ou `11.4`.
+  - la version majeure.mineure réelle ne correspond pas à `8.4` ou `11.4` ;
+  - l’identité réelle du serveur (empreinte dérivée du moteur, de la version, de l’hôte, du port et de `@@server_uuid` ou `@@server_id`) ne peut pas être lue ;
+  - le jeton explicite `SQL_INTEGRATION_AUTHORIZATION_TOKEN` est absent, invalide ou ne correspond pas au marqueur `rc246_test_isolation_authorization` de la base, ni à l’empreinte de l’instance connectée.
+- L’autorisation SQL est explicite et liée à l’instance : `php tests/Support/SqlIntegration/authorize.php` vérifie d’abord le moteur et la base, puis écrit dans `rc246_test_isolation_authorization` le hash SHA-256 du jeton et l’empreinte réelle du serveur. `migrate:fresh` n’est exécuté que par `SqlTestDatabaseResetter` après vérification complète de cette autorisation ; le marqueur est recréé uniquement après une migration réussie. Une base absente du marqueur, un jeton différent ou une instance dont l’empreinte diffère est refusée avant toute opération destructive. Le marqueur survit à `migrate:fresh` par recréation contrôlée ; il doit être réinitialisé via `authorize.php` si la migration échoue ou si le marqueur est supprimé.
 
 ## 4. Variables d’environnement
 
@@ -62,14 +65,21 @@ Ces identifiants sont des identifiants de test locaux/CI sans valeur secrète r�
 | `DB_URL` | vide | forcé vide pour éviter une URL de connexion parasite |
 | `SQL_INTEGRATION_ENGINE` | `mysql` ou `mariadb` selon le fichier XML | moteur attendu, forcé par la configuration |
 | `SQL_INTEGRATION_VERSION` | `8.4` ou `11.4` selon le fichier XML | version majeure.mineure attendue, forcée par la configuration |
+| `SQL_INTEGRATION_AUTHORIZATION_TOKEN` | aucune valeur par défaut | jeton explicite de 16 à 128 caractères `[A-Za-z0-9._:-]` ; requis pour `authorize.php`, le préflight et chaque connexion SQL des tests |
 | `REDIS_HOST` | `127.0.0.1` | hôte du Redis temporaire dédié E |
 | `REDIS_PORT` | `36379` | port dédié du Redis temporaire E |
-| `E_REDIS_CONTAINER` | `rc246-redis-e-validation` | conteneur Docker arrêtable/redémarrable par E-02/E-03/E-04/E-08/E-09/E-33/E-37 ; en CI : `${{ job.services.redis.id }}` |
+| `E_REDIS_CONTAINER` | `rc246-redis-e-validation` | référence Docker inspectée avant toute opération destructive ; le conteneur doit porter le label `rh-c2me.test.role=notifications-e-redis`, publier le port configuré et présenter le même `run_id` Redis que la connexion de test ; en CI : `${{ job.services.redis.id }}` |
 | `MAILPIT_SMTP_PORT` | `33125` | port SMTP du Mailpit temporaire E |
 | `MAILPIT_HTTP_URL` | `http://127.0.0.1:33126` | URL API HTTP du Mailpit temporaire E |
 | `SQL_CONCURRENCY_PROFILE` | `standard` | profil obligatoire pour E (`standard` uniquement ; `stress` refusé par les tests de charge) |
 
 Les autres variables de test (`APP_ENV=testing`, `CACHE_STORE=array`, `QUEUE_CONNECTION=sync`, `MAIL_MAILER=array`, etc.) sont définies dans chaque configuration PHPUnit pour rester indépendantes de Redis, SMTP et de l’environnement local. Les tests E surchargent eux-mêmes la queue en `redis` et configurent des clés `APP_KEY`/`APP_PREVIOUS_KEYS` temporaires dédiées pour leurs processus et workers.
+
+Sécurisation des opérations destructives :
+
+- **SQL** : le nom de base, `APP_ENV=testing`, le moteur et la version ne suffisent pas. Le jeton `SQL_INTEGRATION_AUTHORIZATION_TOKEN` et le marqueur de l’instance doivent être explicites et concordants ; `authorize.php` est la seule commande prévue pour créer/remplacer ce marqueur. Ne jamais réutiliser un jeton ou une base non dédiée.
+- **Redis** : `RedisServiceControl` inspecte le conteneur désigné (existence, identifiant complet, état, label d’isolation, correspondance du port publié) puis compare le `run_id` du processus Redis vu par la connexion de test à celui du conteneur. Toute incertitude fait échouer l’opération avant `FLUSHDB`, l’arrêt ou le redémarrage. En local, le conteneur temporaire doit être créé avec le label ci-dessus ; en CI, le workflow l’ajoute au service Redis et transmet `E_REDIS_CONTAINER = ${{ job.services.redis.id }}`.
+- **Processus enfants** : les credentials SQL ne sont plus sérialisés dans les arguments de commande. `ProtectedProcessInput` écrit la charge utile dans un répertoire temporaire privé (0700) et un fichier (0600) hors du dépôt ; l’enfant le lit et le supprime immédiatement, et le parent nettoie dans tous les cas (`finally`, destructeur et arrêt normal).
 
 ## 5. Commandes
 
@@ -83,7 +93,13 @@ php artisan test
 
 ### Tests MySQL 8.4
 
+Avant la première exécution dans un shell (ou après suppression du marqueur / changement d’instance), choisir un jeton local non secret mais non réutilisé et autoriser explicitement l’instance SQL dédiée. Le jeton doit rester défini dans l’environnement pour toutes les commandes suivantes du même shell :
+
 ```powershell
+$env:SQL_INTEGRATION_ENGINE = 'mysql'
+$env:SQL_INTEGRATION_VERSION = '8.4'
+$env:SQL_INTEGRATION_AUTHORIZATION_TOKEN = (php -r "echo bin2hex(random_bytes(16));")
+php tests/Support/SqlIntegration/authorize.php
 vendor\bin\pest --configuration=phpunit.mysql.xml --testsuite=SqlIntegration --do-not-cache-result
 vendor\bin\pest --configuration=phpunit.mysql.xml --testsuite=SqlConcurrency --do-not-cache-result
 vendor\bin\pest --configuration=phpunit.mysql.xml --testsuite=SqlTransactions --do-not-cache-result
@@ -92,6 +108,10 @@ vendor\bin\pest --configuration=phpunit.mysql.xml --testsuite=SqlTransactions --
 Sous Unix/macOS :
 
 ```bash
+export SQL_INTEGRATION_ENGINE=mysql
+export SQL_INTEGRATION_VERSION=8.4
+export SQL_INTEGRATION_AUTHORIZATION_TOKEN="$(php -r 'echo bin2hex(random_bytes(16));')"
+php tests/Support/SqlIntegration/authorize.php
 vendor/bin/pest --configuration=phpunit.mysql.xml --testsuite=SqlIntegration --do-not-cache-result
 vendor/bin/pest --configuration=phpunit.mysql.xml --testsuite=SqlConcurrency --do-not-cache-result
 vendor/bin/pest --configuration=phpunit.mysql.xml --testsuite=SqlTransactions --do-not-cache-result
@@ -101,6 +121,10 @@ Pour un serveur non standard, définir `DB_PORT`, `DB_HOST`, `DB_USERNAME` et `D
 
 ```powershell
 $env:DB_PORT = '3407'
+$env:SQL_INTEGRATION_ENGINE = 'mysql'
+$env:SQL_INTEGRATION_VERSION = '8.4'
+$env:SQL_INTEGRATION_AUTHORIZATION_TOKEN = 'remplacer-par-un-jeton-local-dedie-16-caracteres-minimum'
+php tests/Support/SqlIntegration/authorize.php
 vendor\bin\pest --configuration=phpunit.mysql.xml --testsuite=SqlIntegration --do-not-cache-result
 vendor\bin\pest --configuration=phpunit.mysql.xml --testsuite=SqlConcurrency --do-not-cache-result
 vendor\bin\pest --configuration=phpunit.mysql.xml --testsuite=SqlTransactions --do-not-cache-result
@@ -108,16 +132,38 @@ vendor\bin\pest --configuration=phpunit.mysql.xml --testsuite=SqlTransactions --
 
 ### Tests MariaDB 11.4
 
+Sous PowerShell :
+
 ```powershell
+$env:SQL_INTEGRATION_ENGINE = 'mariadb'
+$env:SQL_INTEGRATION_VERSION = '11.4'
+$env:SQL_INTEGRATION_AUTHORIZATION_TOKEN = (php -r "echo bin2hex(random_bytes(16));")
+php tests/Support/SqlIntegration/authorize.php
 vendor\bin\pest --configuration=phpunit.mariadb.xml --testsuite=SqlIntegration --do-not-cache-result
 vendor\bin\pest --configuration=phpunit.mariadb.xml --testsuite=SqlConcurrency --do-not-cache-result
 vendor\bin\pest --configuration=phpunit.mariadb.xml --testsuite=SqlTransactions --do-not-cache-result
+```
+
+Sous Unix/macOS :
+
+```bash
+export SQL_INTEGRATION_ENGINE=mariadb
+export SQL_INTEGRATION_VERSION=11.4
+export SQL_INTEGRATION_AUTHORIZATION_TOKEN="$(php -r 'echo bin2hex(random_bytes(16));')"
+php tests/Support/SqlIntegration/authorize.php
+vendor/bin/pest --configuration=phpunit.mariadb.xml --testsuite=SqlIntegration --do-not-cache-result
+vendor/bin/pest --configuration=phpunit.mariadb.xml --testsuite=SqlConcurrency --do-not-cache-result
+vendor/bin/pest --configuration=phpunit.mariadb.xml --testsuite=SqlTransactions --do-not-cache-result
 ```
 
 Exemple PowerShell avec un serveur MariaDB 11.4 sur le port 3408 :
 
 ```powershell
 $env:DB_PORT = '3408'
+$env:SQL_INTEGRATION_ENGINE = 'mariadb'
+$env:SQL_INTEGRATION_VERSION = '11.4'
+$env:SQL_INTEGRATION_AUTHORIZATION_TOKEN = 'remplacer-par-un-jeton-local-dedie-16-caracteres-minimum'
+php tests/Support/SqlIntegration/authorize.php
 vendor\bin\pest --configuration=phpunit.mariadb.xml --testsuite=SqlIntegration --do-not-cache-result
 vendor\bin\pest --configuration=phpunit.mariadb.xml --testsuite=SqlConcurrency --do-not-cache-result
 vendor\bin\pest --configuration=phpunit.mariadb.xml --testsuite=SqlTransactions --do-not-cache-result
@@ -128,7 +174,7 @@ vendor\bin\pest --configuration=phpunit.mariadb.xml --testsuite=SqlTransactions 
 Les commandes suivantes créent uniquement des conteneurs temporaires dédiés, sans volume persistant et sur des ports isolés. Ne jamais supprimer les conteneurs existants `mysql-container`, `upbeat_ptolemy` ou `Mailpit`.
 
 ```powershell
-docker run -d --name rc246-redis-e-validation --rm -p 127.0.0.1:36379:6379 redis:latest
+docker run -d --name rc246-redis-e-validation --rm --label rh-c2me.test.role=notifications-e-redis -p 127.0.0.1:36379:6379 redis:latest
 docker run -d --name rc246-mailpit-e-validation --rm -p 127.0.0.1:33125:1025 -p 127.0.0.1:33126:8025 axllent/mailpit:latest --max 5000
 docker run -d --name rc246-mysql84-e-validation --rm -p 127.0.0.1:33306:3306 `
   -e MYSQL_DATABASE=rh_c2me_test -e MYSQL_USER=rh_c2me_test `
@@ -140,7 +186,7 @@ docker run -d --name rc246-mariadb114-e-validation --rm -p 127.0.0.1:33317:3306 
   mariadb:11.4
 ```
 
-Attendre que les services répondent (`docker ps`, `redis-cli -p 36379 ping`, `Invoke-RestMethod http://127.0.0.1:33126/api/v1/info`) puis vérifier le moteur SQL avec le préflight. Le MySQL temporaire `rc246-mysql84-e-validation` sur `127.0.0.1:33306` utilise les options `--skip-log-bin` et `--innodb-flush-log-at-trx-commit=2` uniquement pour cet environnement de test éphémère sans volume (réduction de la latence de synchronisation disque de Docker Desktop sous Windows ; aucune configuration de production ni le service MySQL existant `mysql-container` n’est modifié). Le serveur MySQL 8.4 de test existant sur `127.0.0.1:3306` reste utilisable sans changement avec `DB_PORT=3306`.
+Attendre que les services répondent (`docker ps`, `redis-cli -p 36379 ping`, `Invoke-RestMethod http://127.0.0.1:33126/api/v1/info`) puis vérifier le moteur SQL avec le préflight. Le conteneur Redis temporaire doit être créé avec le label `rh-c2me.test.role=notifications-e-redis` ; le harnais refuse toute inspection, connexion, `FLUSHDB`, arrêt ou redémarrage dès que l’existence, le label, le port publié ou le `run_id` Redis ne concordent pas. Le MySQL temporaire `rc246-mysql84-e-validation` sur `127.0.0.1:33306` utilise les options `--skip-log-bin` et `--innodb-flush-log-at-trx-commit=2` uniquement pour cet environnement de test éphémère sans volume (réduction de la latence de synchronisation disque de Docker Desktop sous Windows ; aucune configuration de production ni le service MySQL existant `mysql-container` n’est modifié). Le serveur MySQL 8.4 de test existant sur `127.0.0.1:3306` reste utilisable sans changement avec `DB_PORT=3306`.
 
 Nettoyage final (uniquement les conteneurs `rc246-*` de cette validation) :
 
@@ -150,7 +196,7 @@ docker rm -f rc246-redis-e-validation rc246-mailpit-e-validation rc246-mysql84-e
 
 ### Tests Redis, queue, SMTP, chiffrement, charge et incidents (étape E)
 
-Sous PowerShell avec le MySQL 8.4 temporaire sur le port 33306 (ou `33306` remplacé par `3306` pour le serveur MySQL de test existant) :
+Sous PowerShell avec le MySQL 8.4 temporaire sur le port 33306 (ou `33306` remplacé par `3306` pour le serveur MySQL de test existant) ; le jeton SQL et `authorize.php` doivent avoir été exécutés dans ce shell au préalable :
 
 ```powershell
 $env:DB_PORT = '33306'
@@ -182,10 +228,12 @@ Les deux configurations gardent les tests SQL hors de `phpunit.xml` : la suite S
 $env:DB_PORT = '33306'
 $env:SQL_INTEGRATION_ENGINE = 'mysql'
 $env:SQL_INTEGRATION_VERSION = '8.4'
+$env:SQL_INTEGRATION_AUTHORIZATION_TOKEN = (php -r "echo bin2hex(random_bytes(16));")
+php tests/Support/SqlIntegration/authorize.php
 php tests/Support/SqlIntegration/preflight.php
 ```
 
-Pour MariaDB 11.4, utiliser `DB_PORT=33317`, `SQL_INTEGRATION_ENGINE=mariadb` et `SQL_INTEGRATION_VERSION=11.4`.
+Pour MariaDB 11.4, utiliser `DB_PORT=33317`, `SQL_INTEGRATION_ENGINE=mariadb` et `SQL_INTEGRATION_VERSION=11.4`, avec le même jeton exporté dans le shell et une exécution préalable de `authorize.php`. Le marqueur est stocké par `authorize.php` uniquement sur l’instance explicitement visée ; sans concordance du jeton et de l’empreinte serveur, le préflight et toute tentative de `migrate:fresh` échouent avant toute action destructive.
 
 Exécuter ensuite `SqlIntegration`, `SqlConcurrency`, `SqlTransactions` puis `SqlInfrastructure`, séquentiellement avec la configuration correspondant au moteur. Chaque test recrée le schéma de la base dédiée ; ne pas lancer ces suites en parallèle contre la même base.
 
@@ -200,10 +248,11 @@ Les tests transactionnels D-01 à D-16 vérifient les courses claim/finalisation
 L’étape E réutilise les mêmes processus PHP indépendants et le même `WorkerProcess`/`WorkerEntryPoint` pour les scénarios E-18, E-19, E-35, E-36 et E-37, complétés par :
 
 - `tests/Support/Concurrency/QueueWorkerProcess` et `tests/Support/Infrastructure/queue-worker.php` pour lancer le vrai `queue:work` Redis et collecter les événements de jobs, la mémoire, les mises à jour SQL de finalisation et les codes d’erreur via `SqlStatementProbe` ;
-- `tests/Support/Infrastructure/RedisServiceControl` pour arrêter, redémarrer et vider uniquement le conteneur Redis temporaire désigné par `E_REDIS_CONTAINER` ;
+- `tests/Support/Infrastructure/RedisServiceControl` pour arrêter, redémarrer et vider uniquement le conteneur Redis temporaire désigné par `E_REDIS_CONTAINER`, après vérification de son label d’isolation, de sa correspondance de port publié et de son `run_id` avec la connexion de test ; toute incertitude refuse l’opération ;
 - `tests/Support/Infrastructure/MailpitClient` pour piloter l’API Mailpit réelle (comptage conservé, `RuntimeStats.SMTPAccepted`/`SMTPRejected`, vidage) ;
 - `tests/Support/Infrastructure/ProgrammableSmtpServer` et `programmable-smtp-server.php` pour les réponses 4xx/5xx, timeouts, coupures, perte de réponse et relais E-17 vers Mailpit ;
-- `tests/Support/Infrastructure/TemporaryEncryptionKeys` pour des clés de test temporaires uniquement, sans jamais lire les clés de production.
+- `tests/Support/Infrastructure/TemporaryEncryptionKeys` pour des clés de test temporaires uniquement, sans jamais lire les clés de production ;
+- `tests/Support/Process/ProtectedProcessInput` pour transmettre aux processus enfants les configurations credentials par fichier temporaire privé (0700/0600), fichier supprimé par l’enfant dès lecture et par le parent dans tous les cas, sans credentials en arguments de commande.
 
 Les barrières E restent des fichiers temporaires protégés par `flock` ; les processus sont arrêtés systématiquement au `tearDown` et les répertoires temporaires sont nettoyés. Les rapports JSON `E-xx` et `E-LOAD-*` contiennent uniquement moteur/version, PHP, Redis, Mailpit, métriques et invariants synthétiques ; aucune clé, aucun payload déchiffré, aucune adresse réelle ni sortie brute non filtrée n’est produite.
 
@@ -253,21 +302,22 @@ Le workflow `.github/workflows/ci.yml` conserve le job `quality` existant sur SQ
 Chaque job :
 
 1. installe PHP et les extensions nécessaires, dont `pdo_mysql` et `redis` (client `phpredis`) ;
-2. démarre ses propres conteneurs de service SQL (`mysql:8.4` ou `mariadb:11.4`), Redis (`redis:latest`, port `36379`) et Mailpit (`axllent/mailpit:latest`, ports `33125` et `33126`), chacun avec healthcheck et ports dédiés ;
-3. possède sa propre base `rh_c2me_test`, ses propres identifiants de test et son propre identifiant de conteneur Redis (`E_REDIS_CONTAINER = ${{ job.services.redis.id }}`), isolés des autres jobs ;
+2. démarre ses propres conteneurs de service SQL (`mysql:8.4` ou `mariadb:11.4`), Redis (`redis:latest`, port `36379`, avec le label `rh-c2me.test.role=notifications-e-redis`) et Mailpit (`axllent/mailpit:latest`, ports `33125` et `33126`), chacun avec healthcheck et ports dédiés ;
+3. possède sa propre base `rh_c2me_test`, ses propres identifiants de test, son propre jeton SQL explicite (`SQL_INTEGRATION_AUTHORIZATION_TOKEN`, généré pour le job) et son propre identifiant de conteneur Redis (`E_REDIS_CONTAINER = ${{ job.services.redis.id }}`), isolés des autres jobs ;
 4. installe les dépendances Composer sans Node/Vite (les tests d’intégration SQL et E ne compilent pas les assets) ;
-5. exécute `php tests/Support/SqlIntegration/preflight.php` pour vérifier explicitement le moteur et la version avant les tests ;
-6. exécute la suite `SqlIntegration` (tests SQL simples) ;
-7. exécute ensuite `SqlConcurrency` avec le profil `standard`, sur la même base dédiée du job ;
-8. exécute `SqlTransactions` avec le profil `standard`, séquentiellement sur la même base dédiée du job ;
-9. exécute les familles E avec la même base et les services dédiés du job : `QueueRedisInfrastructureTest`, `SmtpInfrastructureTest`, `CryptographyRotationTest`, `CombinedIncidentTest` puis `NotificationLoadTest` en profil `standard` ;
-10. le timeout du job est porté à 45 minutes pour couvrir les tests de charge STANDARD et les services temporaires ; le serveur SMTP programmable est lancé par les tests PHP eux-mêmes sur un port local libre.
+5. exécute `php tests/Support/SqlIntegration/authorize.php` pour enregistrer explicitement l’autorisation SQL dans la base dédiée du job ;
+6. exécute `php tests/Support/SqlIntegration/preflight.php` pour vérifier explicitement le moteur, la version, l’identité et l’autorisation avant les tests ;
+7. exécute la suite `SqlIntegration` (tests SQL simples) ;
+8. exécute ensuite `SqlConcurrency` avec le profil `standard`, sur la même base dédiée du job ;
+9. exécute `SqlTransactions` avec le profil `standard`, séquentiellement sur la même base dédiée du job ;
+10. exécute les familles E avec la même base et les services dédiés du job : `QueueRedisInfrastructureTest`, `SmtpInfrastructureTest`, `CryptographyRotationTest`, `CombinedIncidentTest` puis `NotificationLoadTest` en profil `standard` ;
+11. le timeout du job est porté à 45 minutes pour couvrir les tests de charge STANDARD et les services temporaires ; le serveur SMTP programmable est lancé par les tests PHP eux-mêmes sur un port local libre.
 
 Aucun job n’utilise `continue-on-error` et aucune erreur SQL, Redis, SMTP ou de chargement n’est transformée en succès. Les identifiants présents dans le workflow sont uniquement des identifiants de test éphémères de conteneurs CI. Les tests de charge E n’utilisent jamais la queue `sync`, un mock Redis ou un mock SMTP ; le canal e-mail passe par le Mailpit réel et les messages sont comptés via `RuntimeStats.SMTPAccepted` (la rétention Mailpit par défaut peut être limitée à 500 messages, sans impact sur le comptage des acceptations).
 
 ## 8. Remise à zéro des bases de test
 
-- Les tests d’intégration recréent automatiquement le schéma avec `migrate:fresh` avant chaque test. Exécuter les suites SQL simples, concurrence puis transactions séquentiellement contre la même base dédiée ; ne pas les lancer en parallèle.
+- Les tests d’intégration recréent automatiquement le schéma avec `migrate:fresh` avant chaque test, uniquement après vérification de l’autorisation de l’instance et avec recréation du marqueur `rc246_test_isolation_authorization` après migration réussie. Exécuter les suites SQL simples, concurrence puis transactions séquentiellement contre la même base dédiée ; ne pas les lancer en parallèle.
 - En cas de besoin manuel, se connecter au serveur de test avec un compte administrateur et supprimer uniquement la base dédiée `rh_c2me_test` :
 
 ```sql
@@ -277,9 +327,9 @@ CREATE DATABASE rh_c2me_test
   COLLATE utf8mb4_unicode_ci;
 ```
 
-Puis recréer les droits de l’utilisateur de test si nécessaire (section 2). **Ne jamais exécuter ces commandes sur une base de production ou sur la base locale `rh_c2me`.**
+Puis recréer les droits de l’utilisateur de test si nécessaire (section 2) et réexécuter `php tests/Support/SqlIntegration/authorize.php` avec le jeton du shell avant tout test. **Ne jamais exécuter ces commandes sur une base de production ou sur la base locale `rh_c2me`.**
 
-- En CI, l’isolation est assurée par le conteneur de service propre à chaque job ; aucun état n’est partagé entre les combinaisons PHP/moteur.
+- En CI, l’isolation est assurée par le conteneur de service propre à chaque job ; aucun état n’est partagé entre les combinaisons PHP/moteur. Le job exécute explicitement `authorize.php` avec son jeton propre avant le préflight et les suites.
 
 ## 9. Constats sur les migrations 000004 et 000006
 

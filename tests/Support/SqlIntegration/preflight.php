@@ -12,11 +12,12 @@ try {
     fwrite(
         STDOUT,
         sprintf(
-            "Préflight SQL réussi : %s %s (version serveur : %s, base : %s).\n",
+            "Préflight SQL réussi : %s %s (version serveur : %s, base : %s, empreinte instance : %s).\n",
             $identity['engine'],
             $identity['version'],
             $identity['raw_version'],
             $identity['database'],
+            $identity['server_fingerprint'],
         ),
     );
 

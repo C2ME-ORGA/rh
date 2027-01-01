@@ -6,6 +6,7 @@ use InvalidArgumentException;
 use PDO;
 use PDOException;
 use RuntimeException;
+use Throwable;
 
 final class SqlServerGuard
 {
@@ -22,6 +23,7 @@ final class SqlServerGuard
     public function __construct(
         private readonly string $expectedEngine,
         private readonly string $expectedVersion,
+        private readonly ?string $authorizationToken = null,
     ) {
         if ((self::SUPPORTED_TARGETS[$expectedEngine] ?? null) !== $expectedVersion) {
             throw new InvalidArgumentException(sprintf(
@@ -37,6 +39,7 @@ final class SqlServerGuard
         return new self(
             strtolower(self::environmentValue('SQL_INTEGRATION_ENGINE') ?? ''),
             self::environmentValue('SQL_INTEGRATION_VERSION') ?? '',
+            self::environmentValue(SqlTestAuthorization::TOKEN_ENV),
         );
     }
 
@@ -137,9 +140,47 @@ final class SqlServerGuard
     }
 
     /**
-     * @return array{engine: string, version: string, database: string, raw_version: string}
+     * @return array{engine: string, version: string, database: string, raw_version: string, server_fingerprint: string}
      */
     public function verifyPdo(PDO $pdo): array
+    {
+        $identity = $this->inspectPdo($pdo);
+        $token = SqlTestAuthorization::assertValidToken($this->authorizationToken);
+        SqlTestAuthorization::assertAuthorized($pdo, $token, $identity);
+
+        return $identity;
+    }
+
+    /**
+     * Associé uniquement à une commande d'autorisation explicite de l'opérateur.
+     *
+     * @return array{engine: string, version: string, database: string, raw_version: string, server_fingerprint: string}
+     */
+    public function authorizePdo(PDO $pdo): array
+    {
+        $identity = $this->inspectPdo($pdo);
+        $token = SqlTestAuthorization::assertValidToken($this->authorizationToken);
+        SqlTestAuthorization::recordAuthorization($pdo, $token, $identity);
+
+        return $identity;
+    }
+
+    /**
+     * @return array{engine: string, version: string, database: string, raw_version: string, server_fingerprint: string}
+     */
+    public function restoreAuthorizationAfterReset(PDO $pdo): array
+    {
+        $identity = $this->inspectPdo($pdo);
+        $token = SqlTestAuthorization::assertValidToken($this->authorizationToken);
+        SqlTestAuthorization::recordAuthorization($pdo, $token, $identity);
+
+        return $identity;
+    }
+
+    /**
+     * @return array{engine: string, version: string, database: string, raw_version: string, server_fingerprint: string}
+     */
+    public function inspectPdo(PDO $pdo): array
     {
         if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'mysql') {
             throw new RuntimeException('Le driver PDO réel doit être mysql (pdo_mysql).');
@@ -185,12 +226,101 @@ final class SqlServerGuard
             ));
         }
 
+        $rawVersion = trim($rawVersion);
+
         return [
             'engine' => $identity['engine'],
             'version' => $identity['version'],
             'database' => $database,
-            'raw_version' => trim($rawVersion),
+            'raw_version' => $rawVersion,
+            'server_fingerprint' => $this->computeServerFingerprint($pdo, [
+                'engine' => $identity['engine'],
+                'version' => $identity['version'],
+                'raw_version' => $rawVersion,
+            ]),
         ];
+    }
+
+    /**
+     * @param  array{engine: string, version: string, raw_version: string}  $identity
+     */
+    private function computeServerFingerprint(PDO $pdo, array $identity): string
+    {
+        try {
+            $server = $pdo->query('SELECT @@hostname AS server_hostname, @@port AS server_port');
+
+            if ($server === false) {
+                throw new RuntimeException('Identité du serveur SQL impossible à vérifier.');
+            }
+
+            $serverRow = $server->fetch(PDO::FETCH_ASSOC);
+
+            if (! is_array($serverRow)) {
+                throw new RuntimeException('Identité du serveur SQL impossible à vérifier.');
+            }
+
+            $hostname = $serverRow['server_hostname'] ?? null;
+            $port = $serverRow['server_port'] ?? null;
+
+            if (
+                ! is_string($hostname)
+                || trim($hostname) === ''
+                || ! is_numeric($port)
+                || (int) $port < 1
+                || (int) $port > 65535
+            ) {
+                throw new RuntimeException('Identité du serveur SQL impossible à vérifier.');
+            }
+
+            if ($identity['engine'] === 'mysql') {
+                $serverIdentity = $pdo->query('SELECT @@server_uuid AS server_identity');
+
+                if ($serverIdentity === false) {
+                    throw new RuntimeException('Identité du serveur SQL impossible à vérifier.');
+                }
+
+                $serverIdentity = $serverIdentity->fetchColumn();
+
+                if (
+                    ! is_string($serverIdentity)
+                    || preg_match(
+                        '/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/D',
+                        $serverIdentity,
+                    ) !== 1
+                ) {
+                    throw new RuntimeException('Identité du serveur SQL impossible à vérifier.');
+                }
+            } else {
+                $serverIdentity = $pdo->query('SELECT @@server_id AS server_identity');
+
+                if ($serverIdentity === false) {
+                    throw new RuntimeException('Identité du serveur SQL impossible à vérifier.');
+                }
+
+                $serverIdentity = $serverIdentity->fetchColumn();
+
+                if (
+                    (! is_int($serverIdentity) && ! is_string($serverIdentity))
+                    || preg_match('/^[0-9]+$/D', (string) $serverIdentity) !== 1
+                ) {
+                    throw new RuntimeException('Identité du serveur SQL impossible à vérifier.');
+                }
+            }
+
+            $canonicalIdentity = [
+                'format' => 'rc246-sql-isolation-v1',
+                'engine' => $identity['engine'],
+                'version' => $identity['version'],
+                'raw_version' => $identity['raw_version'],
+                'hostname' => trim($hostname),
+                'port' => (int) $port,
+                'server_identity' => (string) $serverIdentity,
+            ];
+
+            return hash('sha256', json_encode($canonicalIdentity, JSON_THROW_ON_ERROR));
+        } catch (Throwable) {
+            throw new RuntimeException('Identité du serveur SQL impossible à vérifier.');
+        }
     }
 
     /**

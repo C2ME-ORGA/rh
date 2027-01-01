@@ -3,14 +3,18 @@
 namespace Tests\Integration;
 
 use Illuminate\Support\Facades\DB;
+use PDO;
 use RuntimeException;
 use Tests\Support\SqlIntegration\SqlServerGuard;
+use Tests\Support\SqlIntegration\SqlTestDatabaseResetter;
 use Tests\TestCase;
 use Throwable;
 
 abstract class SqlIntegrationTestCase extends TestCase
 {
     protected SqlServerGuard $sqlGuard;
+
+    protected SqlTestDatabaseResetter $sqlDatabaseResetter;
 
     protected string $sqlServerEngine;
 
@@ -27,6 +31,7 @@ abstract class SqlIntegrationTestCase extends TestCase
         }
 
         $this->sqlGuard = SqlServerGuard::fromEnvironment();
+        $this->sqlDatabaseResetter = new SqlTestDatabaseResetter($this->sqlGuard);
 
         $connection = DB::connection();
         $this->sqlGuard->assertConfiguration(
@@ -65,6 +70,12 @@ abstract class SqlIntegrationTestCase extends TestCase
 
     protected function freshDatabase(): void
     {
-        $this->artisan('migrate:fresh', ['--force' => true])->assertSuccessful();
+        $this->sqlDatabaseResetter->reset(
+            DB::connection()->getPdo(),
+            function (): void {
+                $this->artisan('migrate:fresh', ['--force' => true])->assertSuccessful();
+            },
+            static fn (): PDO => DB::connection()->getPdo(),
+        );
     }
 }

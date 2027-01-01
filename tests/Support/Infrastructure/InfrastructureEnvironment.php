@@ -6,6 +6,8 @@ final class InfrastructureEnvironment
 {
     public const string REDIS_PREFIX = 'rc246-e-test-';
 
+    public const string SQL_AUTHORIZATION_TOKEN_ENV = 'SQL_INTEGRATION_AUTHORIZATION_TOKEN';
+
     private const string DEFAULT_APP_KEY_BYTE = 'E';
 
     public static function redisHost(): string
@@ -58,6 +60,11 @@ final class InfrastructureEnvironment
         return 'rh_c2me_test';
     }
 
+    public static function sqlAuthorizationToken(): string
+    {
+        return self::value(self::SQL_AUTHORIZATION_TOKEN_ENV, '');
+    }
+
     public static function dbUsername(): string
     {
         return self::value('DB_USERNAME', 'rh_c2me_test');
@@ -96,6 +103,7 @@ final class InfrastructureEnvironment
             'DB_URL' => '',
             'SQL_INTEGRATION_ENGINE' => self::sqlEngine(),
             'SQL_INTEGRATION_VERSION' => self::sqlVersion(),
+            self::SQL_AUTHORIZATION_TOKEN_ENV => self::sqlAuthorizationToken(),
             'QUEUE_CONNECTION' => 'redis',
             'REDIS_QUEUE' => 'notifications-e',
             'QUEUE_FAILED_DRIVER' => 'database-uuids',
