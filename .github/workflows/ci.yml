@@ -90,18 +90,22 @@ jobs:
             engine: mysql
             version: "8.4"
             image: mysql:8.4
+            healthcheck: mysqladmin ping --host=127.0.0.1 --user=root --password=rh_c2me_root_test --silent
           - php: "8.5"
             engine: mysql
             version: "8.4"
             image: mysql:8.4
+            healthcheck: mysqladmin ping --host=127.0.0.1 --user=root --password=rh_c2me_root_test --silent
           - php: "8.4"
             engine: mariadb
             version: "11.4"
             image: mariadb:11.4
+            healthcheck: healthcheck.sh --connect --innodb_initialized
           - php: "8.5"
             engine: mariadb
             version: "11.4"
             image: mariadb:11.4
+            healthcheck: healthcheck.sh --connect --innodb_initialized
 
     services:
       database:
@@ -118,7 +122,7 @@ jobs:
         ports:
           - 3306:3306
         options: >-
-          --health-cmd="mysqladmin ping --host=127.0.0.1 --user=root --password=rh_c2me_root_test --silent"
+          --health-cmd="${{ matrix.healthcheck }}"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=20

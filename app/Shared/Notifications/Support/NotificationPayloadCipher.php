@@ -134,12 +134,10 @@ final class NotificationPayloadCipher
 
     private function encrypter(): Encrypter
     {
-        $encrypter = app('encrypter');
-
-        if (! $encrypter instanceof Encrypter) {
+        if (! app()->bound('encrypter')) {
             throw NotificationCryptographicException::keyUnavailable();
         }
 
-        return $encrypter;
+        return app('encrypter');
     }
 }

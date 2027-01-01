@@ -286,12 +286,7 @@ final class RedisServiceControl
             );
         }
 
-        $ports = is_array($network) && is_array($network['Ports'] ?? null)
-            ? $network['Ports']
-            : null;
-        $bindings = is_array($ports) && is_array($ports[self::CONTAINER_REDIS_PORT] ?? null)
-            ? $ports[self::CONTAINER_REDIS_PORT]
-            : null;
+        $bindings = $this->portBindings($network, $containers, $running);
 
         if (! is_array($bindings) || ! $this->hasExpectedPortBinding($bindings)) {
             throw new RedisIsolationException(
@@ -303,6 +298,41 @@ final class RedisServiceControl
             'id' => strtolower($id),
             'running' => $running,
         ];
+    }
+
+    /**
+     * Un conteneur arrêté ne publie plus de mapping actif dans
+     * NetworkSettings.Ports ; son HostConfig.PortBindings conserve le mapping
+     * configuré. Un conteneur actif doit toujours présenter le mapping actif.
+     *
+     * @param  array<string, mixed>|null  $network
+     * @param  array<string, mixed>  $container
+     * @return array<int|string, mixed>|null
+     */
+    private function portBindings(
+        ?array $network,
+        array $container,
+        bool $running,
+    ): ?array {
+        if ($running) {
+            $ports = is_array($network) && is_array($network['Ports'] ?? null)
+                ? $network['Ports']
+                : null;
+
+            return is_array($ports) && is_array($ports[self::CONTAINER_REDIS_PORT] ?? null)
+                ? $ports[self::CONTAINER_REDIS_PORT]
+                : null;
+        }
+
+        $hostConfig = $container['HostConfig'] ?? null;
+        $portBindings = is_array($hostConfig) && is_array($hostConfig['PortBindings'] ?? null)
+            ? $hostConfig['PortBindings']
+            : null;
+
+        return is_array($portBindings)
+            && is_array($portBindings[self::CONTAINER_REDIS_PORT] ?? null)
+                ? $portBindings[self::CONTAINER_REDIS_PORT]
+                : null;
     }
 
     /**

@@ -242,6 +242,166 @@ final class RedisServiceControlTest extends TestCase
         ));
     }
 
+    public function test_running_container_port_mapping_variants_are_recognized(): void
+    {
+        foreach ([
+            ['hostIp' => '127.0.0.1', 'host' => '127.0.0.1'],
+            ['hostIp' => '', 'host' => '127.0.0.1'],
+            ['hostIp' => '0.0.0.0', 'host' => '127.0.0.1'],
+            ['hostIp' => '::', 'host' => '127.0.0.1'],
+            ['hostIp' => '', 'host' => 'localhost'],
+        ] as $case) {
+            $runtime = $this->runtimeFor($this->inspectionJson(hostIp: $case['hostIp']));
+            $factory = $this->factoryFor(self::RUN_ID);
+            $control = new RedisServiceControl(
+                container: 'rc246-redis-e-validation',
+                host: $case['host'],
+                port: 36379,
+                runtime: $runtime,
+                redis: $factory,
+            );
+
+            $control->flushDatabases();
+
+            $this->assertCount(2, array_filter(
+                $factory->clients,
+                static fn (FakeRedisTestClient $client): bool => $client->flushedDatabases !== [],
+            ));
+        }
+    }
+
+    public function test_stopped_container_uses_host_config_binding_and_restarts_cleanly(): void
+    {
+        $running = false;
+        $runtime = new FakeContainerRuntime(function (array $arguments) use (&$running): ContainerCommandResult {
+            return match ($arguments[0] ?? '') {
+                'inspect' => new ContainerCommandResult(true, $this->inspectionJson($running), '', 0),
+                'exec' => new ContainerCommandResult(true, 'run_id:'.self::RUN_ID."\r\n", '', 0),
+                'start' => (function () use (&$running): ContainerCommandResult {
+                    $running = true;
+
+                    return new ContainerCommandResult(true, '', '', 0);
+                })(),
+                default => new ContainerCommandResult(false, '', '', 1),
+            };
+        });
+        $factory = new FakeRedisTestClientFactory(
+            static fn (): FakeRedisTestClient => new FakeRedisTestClient(self::RUN_ID),
+        );
+        $control = $this->control($runtime, $factory);
+
+        $control->start();
+
+        $this->assertTrue($running);
+        $this->assertSame(['inspect', 'start', 'inspect', 'exec'], array_column($runtime->calls, 0));
+    }
+
+    public function test_missing_port_mapping_refuses_all_destructive_operations(): void
+    {
+        foreach ([
+            $this->inspectionJson(includeNetworkBindings: false),
+            $this->inspectionJson(running: false, includeHostBindings: false),
+            $this->inspectionJson(running: false, hostConfigHostPort: '36380'),
+        ] as $inspection) {
+            $runtime = $this->runtimeFor($inspection);
+            $factory = $this->factoryFor(self::RUN_ID);
+            $control = $this->control($runtime, $factory);
+
+            $this->assertDestructiveOperationsRefused($control);
+            $this->assertSame([], $factory->connections);
+            $this->assertOnlyInspectCommands($runtime);
+        }
+    }
+
+    public function test_invalid_docker_inspect_response_refuses_all_destructive_operations(): void
+    {
+        foreach ([
+            '{not-json',
+            '{"Id":"invalid"}',
+            'null',
+        ] as $inspection) {
+            $runtime = $this->runtimeFor($inspection);
+            $factory = $this->factoryFor(self::RUN_ID);
+            $control = $this->control($runtime, $factory);
+
+            $this->assertDestructiveOperationsRefused($control);
+            $this->assertSame([], $factory->connections);
+            $this->assertOnlyInspectCommands($runtime);
+        }
+    }
+
+    public function test_start_refuses_container_replaced_after_start_command(): void
+    {
+        $inspectCalls = 0;
+        $firstId = str_repeat('a', 64);
+        $replacementId = str_repeat('b', 64);
+
+        $runtime = new FakeContainerRuntime(
+            function (array $arguments) use (&$inspectCalls, $firstId, $replacementId): ContainerCommandResult {
+                if (($arguments[0] ?? '') === 'inspect') {
+                    $inspectCalls++;
+
+                    return new ContainerCommandResult(
+                        true,
+                        $this->inspectionJson(
+                            running: $inspectCalls > 1,
+                            containerId: $inspectCalls > 1 ? $replacementId : $firstId,
+                        ),
+                        '',
+                        0,
+                    );
+                }
+
+                return match ($arguments[0] ?? '') {
+                    'start' => new ContainerCommandResult(true, '', '', 0),
+                    default => new ContainerCommandResult(false, '', '', 1),
+                };
+            },
+        );
+        $factory = $this->factoryFor(self::RUN_ID);
+        $control = new RedisServiceControl(
+            container: $firstId,
+            host: '127.0.0.1',
+            port: 36379,
+            runtime: $runtime,
+            redis: $factory,
+        );
+
+        try {
+            $control->start();
+            $this->fail('Un conteneur remplacé après start doit être refusé.');
+        } catch (RedisIsolationException $exception) {
+            $this->assertStringContainsString('pas actif après démarrage', $exception->getMessage());
+        }
+
+        $this->assertSame(2, $inspectCalls);
+        $this->assertSame(['inspect', 'start', 'inspect'], array_column($runtime->calls, 0));
+    }
+
+    public function test_unavailable_temporary_redis_is_rejected_without_flush(): void
+    {
+        $runtime = $this->runtimeFor($this->inspectionJson());
+        $factory = new FakeRedisTestClientFactory(
+            static function (): FakeRedisTestClient {
+                throw new RuntimeException('Redis indisponible.');
+            },
+        );
+        $control = $this->control($runtime, $factory);
+
+        $this->assertFalse($control->isAvailable());
+
+        try {
+            $control->assertIsolatedTestInstance();
+            $this->fail('Un Redis temporaire indisponible ne doit pas pouvoir être rattaché.');
+        } catch (RedisIsolationException $exception) {
+            $this->assertStringContainsString('Connexion à l’instance Redis de test impossible', $exception->getMessage());
+        }
+
+        $this->assertSame(['inspect', 'exec'], array_column($runtime->calls, 0));
+        $this->assertNoDestructiveCommands($runtime);
+        $this->assertSame([], $factory->clients);
+    }
+
     public function test_assert_isolated_test_instance_rejects_mismatch_without_destructive_command(): void
     {
         $runtime = $this->runtimeFor($this->inspectionJson());
@@ -317,8 +477,28 @@ final class RedisServiceControlTest extends TestCase
         string $hostIp = '127.0.0.1',
         string $hostPort = '36379',
         string $containerId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        ?bool $includeNetworkBindings = null,
+        bool $includeHostBindings = true,
+        string $hostConfigHostIp = '',
+        ?string $hostConfigHostPort = null,
     ): string {
         $labels = $includeLabel ? [RedisServiceControl::ROLE_LABEL => $labelValue] : [];
+        $networkPorts = ($includeNetworkBindings ?? $running)
+            ? [
+                '6379/tcp' => [[
+                    'HostIp' => $hostIp,
+                    'HostPort' => $hostPort,
+                ]],
+            ]
+            : [];
+        $portBindings = $includeHostBindings
+            ? [
+                '6379/tcp' => [[
+                    'HostIp' => $hostConfigHostIp,
+                    'HostPort' => $hostConfigHostPort ?? $hostPort,
+                ]],
+            ]
+            : [];
 
         return json_encode([
             'Id' => $containerId,
@@ -326,12 +506,10 @@ final class RedisServiceControlTest extends TestCase
             'State' => ['Running' => $running],
             'Config' => ['Labels' => $labels],
             'NetworkSettings' => [
-                'Ports' => [
-                    '6379/tcp' => [[
-                        'HostIp' => $hostIp,
-                        'HostPort' => $hostPort,
-                    ]],
-                ],
+                'Ports' => $networkPorts,
+            ],
+            'HostConfig' => [
+                'PortBindings' => $portBindings,
             ],
         ], JSON_THROW_ON_ERROR);
     }
